@@ -20,8 +20,8 @@ def importar_vendas(caminho: Path, adquirente: str, aliases: dict[str, list[str]
             continue
         if _nao_aprovada(r.get("status", "")):
             continue  # transação negada/falha: não gera recebível
-        parcelas = int(so_digitos(r.get("parcelas", "")) or 1)
-        parcela = int(so_digitos(r.get("parcela", "")) or 1)
+        parcelas = max(1, int(so_digitos(r.get("parcelas", "")) or 1))
+        parcela = max(1, int(so_digitos(r.get("parcela", "")) or 1))
         bruto = dinheiro(r.get("bruto"))
         liquido = dinheiro(r.get("liquido"))
         estorno = bruto < 0 or _eh_estorno(r.get("produto", "") + " " + r.get("status", ""))

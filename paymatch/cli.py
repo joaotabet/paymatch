@@ -41,6 +41,8 @@ def detectar(arquivo: Path) -> str | None:
         return "stone_recebimentos"
     if "stonecode" in cabeca or "stone id" in cabeca:
         return "stone"
+    if "recebiveis detalhado" in cabeca:
+        return "cielo_recebiveis"
     if "cielo" in cabeca or "tid" in cabeca.split():
         return "cielo"
     if "stone" in nome:
@@ -59,7 +61,7 @@ def carregar_pasta(arquivos: list[Path]):
             ignorados.append(a)
             continue
         regs = LEITORES[tipo](a)
-        if tipo in ("stone", "cielo", "stone_recebimentos"):
+        if tipo in ("stone", "cielo", "stone_recebimentos", "cielo_recebiveis"):
             vendas += regs
         elif tipo == "stone_pagamentos":
             pagamentos += regs

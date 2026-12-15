@@ -10,12 +10,14 @@ from .db import Banco
 from .importers import importar_cielo, importar_extrato_pdf, importar_ofx, importar_stone
 from .importers.conta_stone import importar_conta_stone
 from .importers.stone_pagamentos import importar_pagamentos_stone
+from .importers.cielo import importar_recebiveis_cielo
 from .importers.stone_recebimentos import importar_recebimentos_stone
 from .motor import Resultado, conciliar
 
 LEITORES = {"stone": importar_stone, "cielo": importar_cielo, "ofx": importar_ofx,
             "pdf": importar_extrato_pdf, "conta_stone": importar_conta_stone,
-            "stone_pagamentos": importar_pagamentos_stone, "stone_recebimentos": importar_recebimentos_stone}
+            "stone_pagamentos": importar_pagamentos_stone, "stone_recebimentos": importar_recebimentos_stone,
+            "cielo_recebiveis": importar_recebiveis_cielo}
 
 
 def importar(banco: Banco, nome: str, conteudo: bytes, usuario: str = "") -> dict:

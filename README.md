@@ -101,6 +101,12 @@ Arquivos reais validados (out/nov 2026): relatório de vendas e de recebimentos 
 Stone (CSV), comprovante de pagamento (o ".xls" do portal, que é um CSV),
 extrato da conta Stone (PDF) e extratos do Itaú e do Bradesco (PDF).
 
+A **Cielo** funciona do mesmo jeito: o histórico detalhado de vendas e o
+"Recebíveis Detalhado - Lançamentos" do portal (CSV) trazem a data real de
+pagamento de cada venda e os descontos, como o aluguel de máquina. O Bradesco
+informa no "Dcto." o fim do número do estabelecimento Cielo, o que identifica
+créditos com descrição genérica ("VENDA CARTAO DE CREDITO").
+
 Observado nos dados reais: crédito pré-pago é pago em ~D+2 úteis (não D+30);
 cancelamentos e transações com falha são pagos e descontados no repasse
 seguinte. Use `produto = "credito_prepago"` no cadastro de taxas.

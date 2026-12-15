@@ -27,6 +27,7 @@ class Venda:
     cnpj: str = ""             # preenchido pelo motor a partir do cadastro
     origem: str = ""           # arquivo:linha
     fonte: str = "venda"       # "venda" (relatório de vendas) | "recebivel" (agenda de recebimentos)
+    descricao_extra: str = ""  # ex.: "Aluguel de máquina ref 202610"
 
 
 @dataclass

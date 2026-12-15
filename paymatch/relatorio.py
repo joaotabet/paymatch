@@ -13,7 +13,8 @@ from .util import brl
 ORDEM_GRAVIDADE = ["Depósito não encontrado", "Depósito a menor", "Taxa acima da contratada",
                    "Prazo acima do contratado", "Depósito atrasado", "Líquido incoerente",
                    "Depósito a maior", "Crédito sem venda correspondente",
-                   "Estabelecimento sem cadastro", "Taxa não cadastrada"]
+                   "Estabelecimento sem cadastro", "Taxa não cadastrada", "Aluguel de máquina descontado",
+                   "Cancelamento ou chargeback"]
 
 
 def _fmt_cnpj(c: str) -> str:
