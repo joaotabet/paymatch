@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS excecoes (
     status TEXT NOT NULL DEFAULT 'aberta', nota TEXT DEFAULT '', recuperado INTEGER DEFAULT 0,
     criada_em TEXT, atualizada_em TEXT, vista_em TEXT
 );
+CREATE TABLE IF NOT EXISTS taxas (
+    id INTEGER PRIMARY KEY, adquirente TEXT NOT NULL, produto TEXT NOT NULL, bandeira TEXT NOT NULL,
+    cnpj TEXT NOT NULL DEFAULT '*', parcelas_min INTEGER NOT NULL, parcelas_max INTEGER NOT NULL,
+    taxa TEXT NOT NULL, tarifa TEXT NOT NULL DEFAULT '0', prazo INTEGER NOT NULL, prazo_tipo TEXT NOT NULL,
+    vigente_de TEXT, vigente_ate TEXT, criada_em TEXT, usuario TEXT
+);
 CREATE TABLE IF NOT EXISTS auditoria (
     id INTEGER PRIMARY KEY, quando TEXT, usuario TEXT, acao TEXT, alvo TEXT, antes TEXT, depois TEXT
 );
@@ -287,6 +293,65 @@ class Banco:
         return {"pendentes": pend[0], "valor_pendente": _dec(pend[1]), "mais_antiga": pend[2],
                 "criada_mais_antiga": pend[3], "recuperado": _dec(rec),
                 "por_tipo": {r["tipo"]: (r["n"], _dec(r["v"])) for r in por_tipo}}
+
+    # ---------------- taxas contratadas ----------------
+    def taxas(self, adquirente: str = "", vigentes_em: date | None = None):
+        from .config import Taxa
+        sql, args = "SELECT * FROM taxas WHERE 1=1", []
+        if adquirente:
+            sql += " AND adquirente=?"; args.append(adquirente)
+        out = []
+        for r in self.con.execute(sql + " ORDER BY adquirente, produto, bandeira, parcelas_min, vigente_de", args):
+            t = Taxa(adquirente=r["adquirente"], produto=r["produto"], bandeira=r["bandeira"], cnpj=r["cnpj"],
+                     parcelas_min=r["parcelas_min"], parcelas_max=r["parcelas_max"], taxa=Decimal(r["taxa"]),
+                     tarifa=Decimal(r["tarifa"]), prazo=r["prazo"], prazo_tipo=r["prazo_tipo"],
+                     vigente_de=date.fromisoformat(r["vigente_de"]) if r["vigente_de"] else None,
+                     vigente_ate=date.fromisoformat(r["vigente_ate"]) if r["vigente_ate"] else None)
+            t.id = r["id"]
+            if vigentes_em and not ((t.vigente_de is None or t.vigente_de <= vigentes_em)
+                                    and (t.vigente_ate is None or vigentes_em <= t.vigente_ate)):
+                continue
+            out.append(t)
+        return out
+
+    def tem_taxas(self) -> bool:
+        return self.con.execute("SELECT 1 FROM taxas LIMIT 1").fetchone() is not None
+
+    def gravar_taxas(self, adquirente: str, novas: list, vigente_de: date | None, usuario: str = "",
+                     cnpj: str = "*"):
+        """Grava a tabela de taxas de uma adquirente. Com data de vigência, as regras antigas são
+        encerradas no dia anterior (o histórico continua valendo para vendas antigas); sem data,
+        a tabela é substituída."""
+        from datetime import timedelta
+        agora = _agora()
+        with self.con:
+            antes = self.con.execute("SELECT COUNT(*) FROM taxas WHERE adquirente=? AND cnpj=? AND vigente_ate IS NULL",
+                                     (adquirente, cnpj)).fetchone()[0]
+            if vigente_de:
+                self.con.execute("DELETE FROM taxas WHERE adquirente=? AND cnpj=? AND vigente_de>=?",
+                                 (adquirente, cnpj, vigente_de.isoformat()))
+                self.con.execute("UPDATE taxas SET vigente_ate=? WHERE adquirente=? AND cnpj=? AND vigente_ate IS NULL",
+                                 ((vigente_de - timedelta(days=1)).isoformat(), adquirente, cnpj))
+            else:
+                self.con.execute("DELETE FROM taxas WHERE adquirente=? AND cnpj=?", (adquirente, cnpj))
+            for t in novas:
+                self.con.execute(
+                    "INSERT INTO taxas(adquirente,produto,bandeira,cnpj,parcelas_min,parcelas_max,taxa,tarifa,prazo,"
+                    "prazo_tipo,vigente_de,vigente_ate,criada_em,usuario) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (adquirente, t.produto, t.bandeira, cnpj, t.parcelas_min, t.parcelas_max, str(t.taxa),
+                     str(t.tarifa), t.prazo, t.prazo_tipo, vigente_de.isoformat() if vigente_de else
+                     (t.vigente_de.isoformat() if t.vigente_de else None),
+                     t.vigente_ate.isoformat() if t.vigente_ate else None, agora, usuario))
+            self.auditar(usuario, "taxas", adquirente, f"{antes} regras",
+                         f"{len(novas)} regras" + (f" a partir de {vigente_de:%d/%m/%Y}" if vigente_de else ""))
+
+    def importar_taxas(self, taxas, usuario: str = "sistema"):
+        """Primeira carga a partir do arquivo de cadastro."""
+        por_adq: dict[tuple, list] = {}
+        for t in taxas:
+            por_adq.setdefault((t.adquirente, t.cnpj), []).append(t)
+        for (adq, cnpj), lista in por_adq.items():
+            self.gravar_taxas(adq, lista, None, usuario, cnpj)
 
     # ---------------- auditoria ----------------
     def auditar(self, usuario, acao, alvo, antes, depois):

@@ -93,3 +93,37 @@ def test_web_responde(tmp_path, pasta):
             assert "registros lidos" in r.read().decode()
     finally:
         srv.shutdown()
+
+
+def test_taxas_com_vigencia_e_tela(tmp_path, pasta):
+    from datetime import date
+    from paymatch.web import App
+    app = App(str(pasta / "config.toml"), str(tmp_path / "t.db"))
+    banco = app.banco
+    assert banco.tem_taxas()  # copiadas do arquivo na primeira conciliação
+    antes = len(banco.taxas("stone"))
+    form = {"adquirente": "stone", "vigente_de": "2026-12-01", "p_deb": "1", "pt_deb": "uteis",
+            "t_deb_visa": "0,68", "t_deb_mastercard": "0,68", "t_deb_elo": "1,69",
+            "p_cav": "30", "pt_cav": "corridos", "t_cav_visa": "1,71", "t_cav_mastercard": "1,71"}
+    html_ = app.salvar_taxas(form, "joao")
+    assert "5 taxas salvas" in html_
+    novas = banco.taxas("stone", vigentes_em=date(2026, 12, 10))
+    assert len(novas) == 5
+    velhas = banco.taxas("stone", vigentes_em=date(2026, 11, 10))
+    assert len(velhas) == antes and all(t.vigente_ate == date(2026, 11, 30) for t in velhas)
+    assert banco.trilha()[0]["acao"] == "taxas"
+    erro = app.salvar_taxas({"adquirente": "stone", "t_deb_visa": "45"}, "joao")
+    assert "Não salvei" in erro and len(banco.taxas("stone", vigentes_em=date(2026, 12, 10))) == 5
+
+
+def test_ponte_do_bruto_ao_depositado(tmp_path, pasta):
+    from paymatch.relatorio import secao_taxas_html, taxas_praticadas
+    banco = Banco(tmp_path / "p.db")
+    _importar_tudo(banco, pasta)
+    res, _ = reconciliar(banco, carregar_config(pasta / "config.toml"))
+    d = taxas_praticadas(res)
+    for adq, p in d["ponte"].items():
+        assert p["liquido"] == p["bruto"] - p["taxas"] - p["cancelamentos"] - p["aluguel"] - p["outros"]
+        assert p["taxas"] > 0
+    html_ = secao_taxas_html(res)
+    assert "Pontos de atenção" in html_ and "Taxas praticadas" in html_

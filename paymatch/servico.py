@@ -41,7 +41,19 @@ def importar(banco: Banco, nome: str, conteudo: bytes, usuario: str = "") -> dic
             "mensagem": f"{lidos} registros lidos, {novos} novos"}
 
 
+def taxas_vigentes(banco: Banco, cfg: Config) -> Config:
+    """As taxas cadastradas na tela (banco de dados) valem sobre as do arquivo. Na primeira vez,
+    as do arquivo são copiadas para o banco."""
+    if banco.tem_taxas():
+        cfg.taxas = banco.taxas()
+    elif cfg.taxas:
+        banco.importar_taxas(cfg.taxas)
+        cfg.taxas = banco.taxas()
+    return cfg
+
+
 def reconciliar(banco: Banco, cfg: Config) -> tuple[Resultado, dict]:
+    cfg = taxas_vigentes(banco, cfg)
     vendas, creditos, pagamentos = banco.carregar()
     res = conciliar(vendas, creditos, cfg, pagamentos)
     return res, banco.sincronizar_excecoes(res.ocorrencias)

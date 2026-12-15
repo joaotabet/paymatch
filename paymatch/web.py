@@ -25,8 +25,8 @@ from urllib.parse import parse_qs, quote, urlparse
 from . import motor
 from .config import carregar_config
 from .db import STATUS_EXCECAO, Banco
-from .relatorio import CLASSE, CSS, ORDEM_GRAVIDADE, _fmt_cnpj, gerar_html
-from .servico import importar, reconciliar
+from .relatorio import CLASSE, CSS, ORDEM_GRAVIDADE, _fmt_cnpj, gerar_html, secao_taxas_html
+from .servico import importar, reconciliar, taxas_vigentes
 from .util import brl, dinheiro
 
 e = html.escape
@@ -41,6 +41,21 @@ button{background:#14365d;color:#fff;border-color:#14365d;cursor:pointer}button.
 .msg{padding:10px 14px;border-radius:6px;margin-bottom:12px;background:#e7eefb}
 .msg.erro{background:#fde4e1}.filtros{margin-bottom:12px}
 """
+
+
+ADQUIRENTES = [("stone", "Stone"), ("cielo", "Cielo"), ("rede", "Rede"), ("getnet", "Getnet"),
+               ("fitcard", "Fitcard")]
+BANDEIRAS = [("visa", "Visa"), ("mastercard", "Mastercard"), ("elo", "Elo"), ("amex", "Amex"),
+             ("hipercard", "Hipercard"), ("diners", "Diners"), ("outras", "Outras"), ("pix", "Pix")]
+# chave, rótulo, produto, faixa de parcelas, prazo padrão, tipo de prazo padrão
+LINHAS = [
+    ("deb", "Débito", "debito", (1, 1), 1, "uteis"),
+    ("cav", "Crédito à vista", "credito", (1, 1), 30, "corridos"),
+    ("c25", "Crédito 2 a 5x", "credito", (2, 5), 30, "corridos"),
+    ("c612", "Crédito 6 a 12x", "credito", (6, 12), 30, "corridos"),
+    ("cpp", "Crédito pré-pago", "credito_prepago", (1, 1), 2, "uteis"),
+    ("pix", "Pix", "pix", (1, 1), 0, "uteis"),
+]
 
 
 def _tipo_ordem(t):
@@ -59,7 +74,7 @@ class App:
 
     def atualizar(self):
         with self.trava:
-            self.cfg = carregar_config(self.caminho_config)
+            self.cfg = taxas_vigentes(self.banco, carregar_config(self.caminho_config))
             self.res, self.ultima_sync = reconciliar(self.banco, self.cfg)
 
     # ---------------- páginas ----------------
@@ -95,7 +110,11 @@ class App:
             ("Taxas cobradas", brl(s["taxas"]), ""),
             ("A receber (futuro)", brl(s["a_receber"]), ""),
         ]
-        out = [msg, "<div class='cards'>"]
+        faltam = [n for a, n in ADQUIRENTES if a in {v.adquirente for v in r.vendas} and not self.banco.taxas(a)]
+        aviso = (f"<div class='msg erro'>Cadastre as taxas contratadas de {e(', '.join(faltam))} para o PayMatch "
+                 f"conferir se a cobrança está certa. <a href='/taxas?adquirente="
+                 f"{dict((n, a) for a, n in ADQUIRENTES)[faltam[0]]}'>Cadastrar taxas</a></div>") if faltam else ""
+        out = [msg, aviso, "<div class='cards'>"]
         for rot, val, cls in cards:
             out.append(f"<div class='card {cls}'><div class='r'>{e(rot)}</div><div class='v'>{e(val)}</div></div>")
         out.append("</div>")
@@ -112,6 +131,7 @@ class App:
         if not p["por_tipo"]:
             out.append("<tr><td colspan='3'>Nenhuma exceção pendente.</td></tr>")
         out.append("</table>")
+        out.append(secao_taxas_html(r))
         out.append(self._por_empresa())
         return self.pagina("Painel", "".join(out), "/")
 
@@ -194,25 +214,111 @@ class App:
         out.append("</table>")
         return self.pagina("Arquivos", "".join(out), "/arquivos")
 
-    def taxas(self) -> str:
-        out = [f"<p class='muted'>Taxas lidas de <code>{e(self.caminho_config)}</code>. Edite o arquivo e "
-               "recarregue a página.</p><h2>Empresas</h2><table><tr><th>Empresa</th><th>CNPJ</th><th>Stone</th>"
-               "<th>Cielo</th><th>Contas</th></tr>"]
+    def taxas(self, q: dict | None = None, msg: str = "") -> str:
+        q = q or {}
+        adq = q.get("adquirente") or "stone"
+        hoje = date.today()
+        vigentes = [t for t in self.banco.taxas(adq, hoje)]
+        # valor atual de cada célula: regra exata da bandeira, senão a regra "todas"
+        def atual(prod, faixa, band):
+            alvo = "*" if band in ("outras", "pix") else band
+            return next((t for t in vigentes if t.produto == prod and (t.parcelas_min, t.parcelas_max) == faixa
+                         and t.bandeira == alvo), None)
+
+        abas = "".join(f"<a href='/taxas?adquirente={a}' class='tag {'ok' if a == adq else 'pv'}' "
+                       f"style='text-decoration:none;margin-right:6px'>{n}</a>" for a, n in ADQUIRENTES)
+        out = [msg, f"<div class='box'><b>Taxas contratadas</b><p class='muted'>Preencha como está no contrato ou "
+               f"no app da adquirente. Deixe em branco o que você não aceita. O PayMatch confere cada venda contra "
+               f"estas taxas e aponta qualquer cobrança acima.</p>{abas}</div>"]
+        if not vigentes:
+            out.append(f"<div class='msg erro'>Ainda não há taxas cadastradas para {e(dict(ADQUIRENTES).get(adq, adq))}. "
+                       "Sem elas não dá para saber se a adquirente cobrou certo.</div>")
+        out.append(f"<form method='post' action='/taxas'><input type='hidden' name='adquirente' value='{e(adq)}'>"
+                   "<table><tr><th>Modalidade</th>" + "".join(f"<th>{n}</th>" for _, n in BANDEIRAS) +
+                   "<th>Prazo de pagamento</th></tr>")
+        for chave, rotulo, prod, faixa, prazo_pad, tipo_pad in LINHAS:
+            out.append(f"<tr><td>{rotulo}</td>")
+            prazo, tipo = prazo_pad, tipo_pad
+            geral = atual(prod, faixa, "outras")
+            for band, _ in BANDEIRAS:
+                t = atual(prod, faixa, band)
+                if t is not None:
+                    prazo, tipo = t.prazo, t.prazo_tipo
+                val = f"{t.taxa}".replace(".", ",") if t is not None else ""
+                dica = (f"{geral.taxa}".replace(".", ",") + " (outras)") if geral is not None and band not in ("outras", "pix") else "%"
+                if prod == "pix" and band != "pix":
+                    out.append("<td class='muted'>—</td>")
+                    continue
+                if prod != "pix" and band == "pix":
+                    out.append("<td class='muted'>—</td>")
+                    continue
+                out.append(f"<td><input name='t_{chave}_{band}' value='{e(val)}' size='9' inputmode='decimal' "
+                           f"placeholder='{e(dica)}'></td>")
+            sel = "".join(f"<option value='{v}'{' selected' if v == tipo else ''}>{r}</option>"
+                          for v, r in (("uteis", "dias úteis"), ("corridos", "dias corridos")))
+            out.append(f"<td>D+<input name='p_{chave}' value='{prazo}' size='2'> <select name='pt_{chave}'>{sel}"
+                       f"</select></td></tr>")
+        out.append("</table><p class='muted'>Taxas em %. A coluna Outras vale para toda bandeira sem taxa própria (o valor aparece em cinza nas outras colunas). "
+                   "Prazo do parcelado vale por parcela.</p><div class='box'><label>Vale a partir de "
+                   "<input type='date' name='vigente_de'></label> <span class='muted'>Em branco: vale para todas as "
+                   "vendas. Com data: as taxas anteriores continuam valendo para as vendas antes dela.</span>"
+                   "<br><br><button>Salvar taxas e reconciliar</button></div></form>")
+        historico = [t for t in self.banco.taxas(adq) if t.vigente_ate]
+        if historico:
+            out.append("<h2>Taxas anteriores</h2><table><tr><th>Modalidade</th><th>Bandeira</th><th>Parcelas</th>"
+                       "<th>Taxa</th><th>Vigência</th></tr>")
+            for t in historico:
+                out.append(f"<tr><td>{e(t.produto)}</td><td>{e(t.bandeira)}</td><td>{t.parcelas_min}–{t.parcelas_max}</td>"
+                           f"<td class='n'>{t.taxa}%</td><td>{_d(t.vigente_de) or '…'} a {_d(t.vigente_ate)}</td></tr>")
+            out.append("</table>")
+        out.append("<h2>Empresas</h2><table><tr><th>Empresa</th><th>CNPJ</th><th>Stone</th><th>Cielo</th>"
+                   "<th>Contas</th></tr>")
         for emp in self.cfg.empresas:
             out.append(f"<tr><td>{e(emp.nome)}</td><td>{_fmt_cnpj(emp.cnpj)}</td>"
                        f"<td>{e(', '.join(sorted(emp.estabelecimentos.get('stone', []))))}</td>"
                        f"<td>{e(', '.join(sorted(emp.estabelecimentos.get('cielo', []))))}</td>"
                        f"<td>{e(', '.join(sorted(emp.contas)))}</td></tr>")
-        out.append("</table><h2>Taxas contratadas</h2><table><tr><th>Adquirente</th><th>Produto</th><th>Bandeira</th>"
-                   "<th>Empresa</th><th>Parcelas</th><th>Taxa</th><th>Tarifa</th><th>Prazo</th><th>Vigência</th></tr>")
-        for t in self.cfg.taxas:
-            vig = f"{_d(t.vigente_de) or '…'} a {_d(t.vigente_ate) or '…'}"
-            out.append(f"<tr><td>{e(t.adquirente)}</td><td>{e(t.produto)}</td><td>{e(t.bandeira)}</td>"
-                       f"<td>{e(self.res.nomes.get(t.cnpj, 'todas'))}</td><td>{t.parcelas_min}–{t.parcelas_max}</td>"
-                       f"<td class='n'>{t.taxa}%</td><td class='n'>{brl(t.tarifa)}</td>"
-                       f"<td>D+{t.prazo} {e(t.prazo_tipo)}</td><td>{vig}</td></tr>")
-        out.append("</table>")
+        out.append(f"</table><p class='muted'>Empresas e contas vêm de <code>{e(self.caminho_config)}</code>.</p>")
         return self.pagina("Taxas", "".join(out), "/taxas")
+
+    def salvar_taxas(self, form: dict, usuario: str) -> str:
+        from .config import Taxa
+        adq = form.get("adquirente", "")
+        if adq not in dict(ADQUIRENTES):
+            raise ValueError("adquirente inválida")
+        novas, erros = [], []
+        for chave, rotulo, prod, faixa, _, _ in LINHAS:
+            try:
+                prazo = int(form.get(f"p_{chave}", "0") or 0)
+            except ValueError:
+                erros.append(f"prazo de {rotulo}")
+                continue
+            tipo = form.get(f"pt_{chave}", "uteis")
+            valores = {}
+            for band, _ in BANDEIRAS:
+                bruto = form.get(f"t_{chave}_{band}", "").strip().replace("%", "")
+                if not bruto:
+                    continue
+                try:
+                    taxa = dinheiro(bruto)
+                except (ValueError, InvalidOperation):
+                    erros.append(f"{rotulo} {band}: {bruto}")
+                    continue
+                if not (0 <= taxa < 30):
+                    erros.append(f"{rotulo} {band}: {bruto}%")
+                    continue
+                valores[band] = taxa
+            for band, taxa in valores.items():
+                novas.append(Taxa(adquirente=adq, produto=prod, bandeira="*" if band in ("outras", "pix") else band,
+                                  parcelas_min=faixa[0], parcelas_max=faixa[1], taxa=taxa, prazo=prazo,
+                                  prazo_tipo=tipo if tipo in ("uteis", "corridos") else "uteis"))
+        if erros:
+            return self.taxas({"adquirente": adq}, "<div class='msg erro'>Não salvei. Confira: "
+                              + e("; ".join(erros)) + "</div>")
+        vig = date.fromisoformat(form["vigente_de"]) if form.get("vigente_de") else None
+        self.banco.gravar_taxas(adq, novas, vig, usuario)
+        self.atualizar()
+        return self.taxas({"adquirente": adq}, f"<div class='msg'>{len(novas)} taxas salvas. Conciliação refeita.</div>")
 
     def auditoria(self) -> str:
         out = ["<table><tr><th>Quando</th><th>Usuário</th><th>Ação</th><th>Alvo</th><th>Antes</th><th>Depois</th>"
@@ -306,7 +412,7 @@ def criar_handler(app: App):
                 "/excecoes": lambda: app.excecoes(q),
                 "/recebimentos": app.recebimentos,
                 "/arquivos": app.arquivos,
-                "/taxas": app.taxas,
+                "/taxas": lambda: app.taxas(q),
                 "/auditoria": app.auditoria,
                 "/relatorio": lambda: gerar_html(app.res),
             }
@@ -349,6 +455,8 @@ def criar_handler(app: App):
                 app.banco.mudar_status(int(u.path.rsplit("/", 1)[1]), form.get("status", "aberta"),
                                        form.get("nota", "").strip(), usuario, rec)
                 return self._redirecionar(self.headers.get("Referer") or "/excecoes")
+            if u.path == "/taxas":
+                return self._enviar(app.salvar_taxas(form, usuario))
             if u.path.startswith("/desfazer/"):
                 app.banco.desfazer(int(u.path.rsplit("/", 1)[1]), usuario)
                 return self._redirecionar("/auditoria")

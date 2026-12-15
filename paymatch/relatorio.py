@@ -76,6 +76,8 @@ th{background:#f0f2f5;font-weight:600}td.n{text-align:right;white-space:nowrap}
 .dv{background:#fde4e1;color:#b42318}.ne{background:#b42318;color:#fff}.pv{background:#e7eefb;color:#1f4f99}
 details{margin-bottom:10px}summary{cursor:pointer;font-weight:600;padding:8px 0}
 .muted{color:#5b6475;font-size:12px}
+table.ponte{box-shadow:none;margin-top:8px}table.ponte td{padding:4px 2px;border-bottom:1px solid #f0f2f5}
+tr.alerta td{color:#b42318;font-weight:600}
 """
 
 CLASSE = {OK: "ok", ATRASADO: "at", DIVERGENTE: "dv", NAO_ENC: "ne", PREVISTO: "pv"}
@@ -105,6 +107,8 @@ def gerar_html(res: Resultado, titulo: str = "PayMatch – Conciliação") -> st
     for rot, val, cls in cards:
         out.append(f"<div class='card {cls}'><div class='r'>{e(rot)}</div><div class='v'>{e(val)}</div></div>")
     out.append("</div>")
+
+    out.append(secao_taxas_html(res))
 
     # resumo por tipo de ocorrência
     out.append("<h2>Ocorrências por tipo</h2><table><tr><th>Tipo</th><th>Qtd</th><th>Impacto</th></tr>")
@@ -168,4 +172,115 @@ def gerar_html(res: Resultado, titulo: str = "PayMatch – Conciliação") -> st
         out.append("</table></details>")
     out.append("<p class='muted'>Gerado pelo PayMatch. Valores em risco = taxa cobrada acima do "
                "contrato + depósitos a menor + depósitos não encontrados.</p></main></body></html>")
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Do bruto ao líquido: taxas praticadas e descontos (pontos de atenção)
+# ---------------------------------------------------------------------------
+NOME_PRODUTO = {"debito": "Débito", "credito": "Crédito", "credito_prepago": "Crédito pré-pago", "pix": "Pix",
+                "voucher": "Voucher"}
+
+
+def taxas_praticadas(res) -> dict:
+    """Agrupa o que compôs os pagamentos do período coberto pelos extratos."""
+    from .motor import _coberto
+    from .util import CENTAVO
+    ponte: dict[str, dict] = defaultdict(lambda: defaultdict(Decimal))
+    linhas: dict[tuple, dict] = defaultdict(lambda: defaultdict(Decimal))
+    periodo: dict[str, list] = defaultdict(list)
+    for v, dp in res.base:
+        if v.produto == "pix":
+            if id(v) not in res.pix_casados:
+                continue
+        elif not _coberto(dp, res.cobertura):
+            continue
+        periodo[v.adquirente].append(dp)
+        p = ponte[v.adquirente]
+        if v.produto in ("aluguel", "ajuste"):
+            p["aluguel" if v.produto == "aluguel" else "outros"] += -v.liquido
+        elif v.bruto < 0:
+            p["cancelamentos"] += -v.liquido
+        else:
+            taxa = getattr(v, "_tarifa_conta", None)
+            taxa = v.taxa_cobrada if taxa is None else taxa
+            p["bruto"] += v.bruto
+            p["taxas"] += taxa
+            faixa = "1x" if v.parcelas <= 1 else ("2 a 5x" if v.parcelas <= 5 else "6 a 12x")
+            k = (v.adquirente, v.bandeira, v.produto, faixa)
+            ln = linhas[k]
+            ln["qtd"] += 1
+            ln["bruto"] += v.bruto
+            ln["taxa"] += taxa
+            t = res.cfg.taxa_para(v.adquirente, v.produto, v.bandeira, v.cnpj, v.parcelas, v.data_venda) \
+                if res.cfg else None
+            if t is not None:
+                ln["contratada_rs"] += (v.bruto * t.taxa / 100 + t.tarifa).quantize(CENTAVO)
+                ln["contratada"] = t.taxa
+            else:
+                ln["sem_contrato"] = Decimal(1)
+    for adq, p in ponte.items():
+        p["liquido"] = p["bruto"] - p["taxas"] - p["cancelamentos"] - p["aluguel"] - p["outros"]
+    for r in res.recebimentos:
+        if r.status != "Previsto" and r.adquirente in ponte:
+            ponte[r.adquirente]["depositado"] += r.depositado
+    for v, _ in res.base:
+        if id(v) in res.pix_casados:
+            ponte[v.adquirente]["depositado"] += v.bruto - (getattr(v, "_tarifa_conta", None) or v.taxa_cobrada)
+    acima = defaultdict(Decimal)
+    for o in res.ocorrencias:
+        if o.tipo == "Taxa acima da contratada":
+            acima[o.adquirente] += o.diferenca
+    return {"ponte": ponte, "linhas": linhas, "periodo": periodo, "acima": acima}
+
+
+def _pct(a: Decimal, b: Decimal) -> str:
+    return f"{(a / b * 100):.2f}%".replace(".", ",") if b else "—"
+
+
+def secao_taxas_html(res) -> str:
+    e = html.escape
+    d = taxas_praticadas(res)
+    if not d["ponte"]:
+        return ""
+    out = ["<h2>Pontos de atenção: do valor vendido ao valor depositado</h2>"]
+    out.append("<div class='cards'>")
+    for adq, p in sorted(d["ponte"].items()):
+        ds = d["periodo"][adq]
+        per = f"pagamentos de {min(ds):%d/%m} a {max(ds):%d/%m/%Y}" if ds else ""
+        descontos = p["taxas"] + p["aluguel"] + p["cancelamentos"] + p["outros"]
+        itens = [("Vendido (bruto)", brl(p["bruto"]), ""),
+                 ("Taxas descontadas", f"− {brl(p['taxas'])} ({_pct(p['taxas'], p['bruto'])})", "alerta")]
+        if p["aluguel"]:
+            itens.append(("Aluguel de máquina", f"− {brl(p['aluguel'])}", "alerta"))
+        if p["cancelamentos"]:
+            itens.append(("Cancelamentos e estornos", f"− {brl(p['cancelamentos'])}", "alerta"))
+        if p["outros"]:
+            itens.append(("Outros descontos", f"− {brl(p['outros'])}", "alerta"))
+        if d["acima"].get(adq):
+            itens.append(("Cobrado acima do contrato", brl(d["acima"][adq]), "alerta"))
+        itens += [("Total descontado", f"− {brl(descontos)} ({_pct(descontos, p['bruto'])})", "alerta"),
+                  ("Líquido esperado", brl(p["liquido"]), ""),
+                  ("Depositado", brl(p["depositado"]), ""),
+                  ("Diferença", brl(p["depositado"] - p["liquido"]),
+                   "alerta" if abs(p["depositado"] - p["liquido"]) > Decimal("0.05") else "")]
+        linhas = "".join(f"<tr class='{c}'><td>{e(r)}</td><td class='n'>{e(v)}</td></tr>" for r, v, c in itens)
+        out.append(f"<div class='card'><div class='r'>{e(adq.title())} · {e(per)}</div>"
+                   f"<table class='ponte'>{linhas}</table></div>")
+    out.append("</div>")
+    out.append("<h2>Taxas praticadas pelas adquirentes</h2><table><tr><th>Adquirente</th><th>Bandeira</th>"
+               "<th>Modalidade</th><th>Parcelas</th><th>Vendas</th><th>Bruto</th><th>Taxa cobrada</th>"
+               "<th>Taxa efetiva</th><th>Taxa contratada</th><th>Cobrado a mais</th></tr>")
+    for (adq, band, prod, faixa), ln in sorted(d["linhas"].items()):
+        contratada = f"{ln['contratada']}%".replace(".", ",") if ln.get("contratada") is not None and not ln.get("sem_contrato") \
+            else "<span class='tag dv'>não cadastrada</span>"
+        amais = ln["taxa"] - ln["contratada_rs"] if not ln.get("sem_contrato") else None
+        # arredondamento por venda pode somar até ~1 centavo por transação
+        cls = " class='alerta'" if amais is not None and amais > max(Decimal("0.05"), ln["qtd"] / 100) else ""
+        out.append(f"<tr{cls}><td>{e(adq.title())}</td><td>{e(band.title())}</td><td>{e(NOME_PRODUTO.get(prod, prod))}</td>"
+                   f"<td>{faixa}</td><td class='n'>{int(ln['qtd'])}</td><td class='n'>{brl(ln['bruto'])}</td>"
+                   f"<td class='n'>{brl(ln['taxa'])}</td><td class='n'>{_pct(ln['taxa'], ln['bruto'])}</td>"
+                   f"<td class='n'>{contratada}</td><td class='n'>{brl(amais) if amais is not None else '—'}</td></tr>")
+    out.append("</table><p class='muted'>Taxa efetiva = taxa cobrada ÷ valor bruto. Pix: tarifa debitada na conta "
+               "da adquirente. Considera os pagamentos do período coberto pelos extratos importados.</p>")
     return "".join(out)

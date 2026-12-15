@@ -94,6 +94,10 @@ class Resultado:
     nomes: dict[str, str]
 
     pagamentos: list = field(default_factory=list)
+    cfg: object = None
+    cobertura: list = field(default_factory=list)
+    base: list = field(default_factory=list)
+    pix_casados: set = field(default_factory=set)
 
     def resumo(self) -> dict:
         por_tipo: dict[str, list] = defaultdict(lambda: [0, Decimal("0")])
@@ -309,7 +313,13 @@ def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config,
             f"correspondente nos arquivos importados (antecipação, ajuste ou venda de outro "
             f"período?).", -c.valor, c.origem))
 
-    return Resultado(vendas, creditos, recebimentos, ocorrencias, nomes, pagamentos)
+    res = Resultado(vendas, creditos, recebimentos, ocorrencias, nomes, pagamentos)
+    res.cfg = cfg
+    res.cobertura = cobertura
+    # o que compõe cada pagamento: base da "ponte" bruto → taxas → descontos → líquido depositado
+    res.base = [(v, datas_pagamento[id(v)]) for v in cartoes + pix]
+    res.pix_casados = {id(v) for v in pix if getattr(v, "_pix_casado", False)}
+    return res
 
 
 def _ref(v: Venda) -> str:
@@ -494,6 +504,8 @@ def _conciliar_pix(pix: list[Venda], creditos, cfg: Config, cobertura, ocorrenci
         if livres.get(chave):
             c = livres[chave].pop(0)
             c.usado = True
+            v._pix_casado = True
+            v._tarifa_conta = c.tarifa
             esperado = v.taxa_cobrada.quantize(CENTAVO)
             if c.tarifa - esperado > cfg.tolerancia_taxa:
                 ocorrencias.append(Ocorrencia(
