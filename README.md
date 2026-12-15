@@ -158,8 +158,18 @@ python -m pytest
 
 ## Versão no navegador (protótipo hospedado)
 
-`navegador/` tem a mesma plataforma rodando 100% no navegador (Pyodide): o pacote `paymatch`
-é carregado na página, os arquivos enviados ficam guardados como anexos e o que é feito na
+`navegador/` tem a plataforma rodando 100% no navegador, sem baixar nada de fora: o motor foi
+portado para JavaScript (`navegador/js/`: `nucleo.js` = util/calendário/config/motor,
+`leitores.js` = importadores, `plataforma.js` = dados e telas). O pacote Python continua sendo a
+referência: com os arquivos reais de out/nov/2026 o JS dá exatamente o mesmo resultado (resumo,
+179 recebimentos, ocorrências e exceções). Dinheiro em inteiros (milionésimos de real, BigInt
+para arredondar meio-par como o `Decimal`). PDFs são lidos com pdf.js 3.11.174
+(`navegador/vendor/`, licença Apache 2.0), carregado só quando aparece um PDF.
+
+Os arquivos enviados ficam guardados como anexos (original + registros lidos) e o que é feito na
 tela (taxas, empresas, status das exceções, auditoria) fica num banco de documentos.
 
-    python navegador/build.py      # gera navegador/dist/index.html e paymatch.zip
+    python navegador/build.py      # gera navegador/dist/ (index.html, js do motor, pdf.js)
+
+Os módulos JS também rodam no Node (`require("./navegador/js/plataforma.js")`), o que permite
+comparar com o Python.

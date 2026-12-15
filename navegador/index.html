@@ -23,215 +23,165 @@ body{margin:0;background:#f4f7fb;color:#13203a;font:15px/1.5 Inter,system-ui,san
 #ocupado div{background:#fff;padding:16px 22px;border-radius:10px;box-shadow:0 4px 20px #0003;font-weight:600;color:#022249}
 #erro{display:none;color:#b42318;margin-top:12px;white-space:pre-wrap;text-align:left;font-size:13px}
 </style>
-<style id="pmcss"></style>
+<style id="pmcss">__CSS__</style>
 </head>
 <body>
 <div id="carga"><div class="c">
 <img alt="PayMatch" src="__LOGO__">
 <p id="etapa">Abrindo a plataforma…</p>
 <div class="barra"><i id="prog"></i></div>
-<p id="dica" style="font-size:13px;margin-top:10px"></p>
 <div id="erro"></div>
 </div></div>
 <div id="aviso"></div>
 <div id="app" hidden></div>
 <div id="ocupado"><div id="ocupadoMsg">Processando…</div></div>
+<script>window.PM_LOGO = "__LOGO__";</script>
+<script src="nucleo.js"></script>
+<script src="leitores.js"></script>
+<script src="plataforma.js"></script>
 <script>
 {
-const PYO = "https://cdn.jsdelivr.net/pyodide/v0.29.5/full/";
+const VERSAO = "js-1";
 const $ = id => document.getElementById(id);
-let db = null, assets = null, downloads = null, user = null, usuario = "joao", versaoLeitores = "";
-let worker, seq = 0;
-const pendentes = new Map();
-
-// o Python roda num processo separado (Web Worker) para a tela nunca travar
-const CODIGO_WORKER = `
-importScripts("${PYO}pyodide.js");
-let py, ses;
-const avisar = (t, pct) => postMessage({etapa: t, pct});
-onmessage = async (ev) => {
-  const {id, m, a} = ev.data;
-  try {
-    let r;
-    if (m === "__init") {
-      avisar("Baixando o motor de conciliação…", 12);
-      py = await loadPyodide({indexURL: "${PYO}"});
-      avisar("Carregando o banco de dados…", 30);
-      await py.loadPackage("sqlite3");
-      avisar("Preparando o PayMatch…", 40);
-      py.globals.set("_pacote", a[0]);
-      py.runPython(\`
-import base64, json, sys
-from pathlib import Path
-for _c, _t in json.loads(_pacote).items():
-    _p = Path("/pm") / _c
-    _p.parent.mkdir(parents=True, exist_ok=True)
-    if _t.startswith("b64:"):
-        _p.write_bytes(base64.b64decode(_t[4:]))
-    else:
-        _p.write_text(_t, encoding="utf-8")
-del _pacote
-sys.path.insert(0, "/pm")
-\`);
-      const mod = py.pyimport("paymatch.navegador");
-      ses = mod.Sessao();
-      r = mod.VERSAO_LEITORES;
-    } else if (m === "ler") {
-      const pb = py.toPy(a[1]);
-      try { r = ses.ler(a[0], pb); } finally { pb.destroy(); }
-    } else {
-      r = ses[m](...a);
-    }
-    if (r && typeof r === "object" && r.destroy) { const x = r.toJs ? r.toJs() : String(r); r.destroy(); r = x; }
-    postMessage({id, r: r === undefined ? null : r});
-  } catch (e) {
-    postMessage({id, erro: String((e && e.message) || e).slice(-1500)});
-  }
-};`;
-
-function chamar(m, a) {
-  return new Promise((ok, falhou) => {
-    const id = ++seq;
-    pendentes.set(id, {ok, falhou});
-    const transf = a.filter(x => x instanceof Uint8Array).map(x => x.buffer);
-    worker.postMessage({id, m, a}, transf);
-  });
-}
-const ses = new Proxy({}, {get: (_, m) => (...a) => chamar(m, a)});
-
-function iniciarMotor(pacote) {
-  const url = URL.createObjectURL(new Blob([CODIGO_WORKER], {type: "text/javascript"}));
-  worker = new Worker(url);
-  worker.onmessage = (ev) => {
-    const d = ev.data;
-    if (d.etapa) return etapa(d.etapa, d.pct);
-    const p = pendentes.get(d.id); if (!p) return;
-    pendentes.delete(d.id);
-    d.erro ? p.falhou(new Error(d.erro)) : p.ok(d.r);
-  };
-  worker.onerror = (ev) => { const e = new Error("o motor parou: " + (ev.message || "erro desconhecido")); for (const p of pendentes.values()) p.falhou(e); pendentes.clear(); };
-  return chamar("__init", [pacote]);
-}
-let atual = {caminho: "/", q: {}};
-let persiste = false;
+let db = null, assets = null, downloads = null, user = null, usuario = "joao", persiste = false;
+let app = null, atual = {caminho: "/", q: {}}, marco = null;
 
 const t0 = Date.now();
-let etapaTexto = "Abrindo a plataforma…", etapaDesde = Date.now();
-function pintarEtapa() {
-  const el = $("etapa"); if (!el) return;
-  const seg = Math.round((Date.now() - t0) / 1000), naEtapa = (Date.now() - etapaDesde) / 1000;
-  el.textContent = etapaTexto + "  (" + seg + " s)";
-  const dica = $("dica");
-  if (dica) dica.textContent = naEtapa > 20 && /motor/.test(etapaTexto)
-    ? "Na primeira vez o navegador baixa o motor (cerca de 15 MB). Depois fica guardado e abre bem mais rápido." : "";
-}
-const relogio = setInterval(pintarEtapa, 1000);
-const etapa = (t, pct) => { etapaTexto = t; etapaDesde = Date.now(); pintarEtapa(); if (pct != null) $("prog").style.width = pct + "%"; };
+let etapaTexto = "Abrindo a plataforma…";
+const pintar = () => { const el = $("etapa"); if (el) el.textContent = etapaTexto + "  (" + Math.round((Date.now() - t0) / 1000) + " s)"; };
+const relogio = setInterval(pintar, 1000);
+const etapa = (t, pct) => { etapaTexto = t; pintar(); if (pct != null) $("prog").style.width = pct + "%"; };
 const ocupado = (t) => { $("ocupadoMsg").textContent = t || "Processando…"; $("ocupado").style.display = t === false ? "none" : "grid"; };
 const aviso = (t) => { const a = $("aviso"); a.textContent = t || ""; a.style.display = t ? "block" : "none"; };
+const respiro = () => new Promise(r => setTimeout(r, 20));
+const comPrazo = (p, ms, oque) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error("demorou demais para " + oque)), ms))]);
 function falha(e) {
-  console.error(e);
-  clearInterval(relogio);
+  console.error(e); clearInterval(relogio);
   const el = $("erro"); el.style.display = "block";
   el.textContent = "Não consegui abrir a plataforma: " + (e && e.message ? e.message : e);
 }
-
 async function cap(nome) {
-  // a plataforma pode demorar a responder; depois de 20 s seguimos sem o recurso
   try {
     if (!window.claude || !window.claude.use) return null;
-    return await Promise.race([window.claude.use(nome), new Promise(r => setTimeout(() => r(null), 20000))]);
+    return await Promise.race([window.claude.use(nome), new Promise(r => setTimeout(() => r(null), 15000))]);
   } catch (e) { return null; }
 }
-const comPrazo = (p, ms, oque) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error("demorou demais para " + (oque || "responder"))), ms))]);
+function agoraLocal() {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+async function sha256(bytes) {
+  if (window.crypto && crypto.subtle) {
+    try { const h = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)); return [...h].map(b => b.toString(16).padStart(2, "0")).join(""); }
+    catch (e) {}
+  }
+  return sha256js(bytes);
+}
+function sha256js(m) { // reserva para quando o navegador não oferece crypto.subtle
+  const K = [], H = [1779033703, -1150833019, 1013904242, -1521486534, 1359893119, -1694144372, 528734635, 1541459225];
+  for (let n = 2, c = 0; c < 64; n++) { let p = true; for (let d = 2; d * d <= n; d++) if (n % d === 0) { p = false; break; }
+    if (p) K[c++] = (Math.pow(n, 1 / 3) % 1) * 4294967296 | 0; }
+  const l = m.length, nb = ((l + 9 + 63) >> 6) << 6, b = new Uint8Array(nb);
+  b.set(m); b[l] = 0x80; const dv = new DataView(b.buffer);
+  dv.setUint32(nb - 4, (l * 8) >>> 0); dv.setUint32(nb - 8, Math.floor(l / 536870912));
+  const w = new Int32Array(64);
+  for (let o = 0; o < nb; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getInt32(o + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15], c = w[i - 2];
+      const s0 = (a >>> 7 | a << 25) ^ (a >>> 18 | a << 14) ^ (a >>> 3), s1 = (c >>> 17 | c << 15) ^ (c >>> 19 | c << 13) ^ (c >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let [a, bb, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const S1 = (e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7), ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + K[i] + w[i]) | 0;
+      const S0 = (a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10), mj = (a & bb) ^ (a & c) ^ (bb & c);
+      const t2 = (S0 + mj) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = bb; bb = a; a = (t1 + t2) | 0;
+    }
+    H[0] = (H[0] + a) | 0; H[1] = (H[1] + bb) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+    H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+  }
+  return H.map(x => (x >>> 0).toString(16).padStart(8, "0")).join("");
+}
+const idDoc = async (texto) => (await sha256(new TextEncoder().encode(texto))).slice(0, 32);
 
-// ---------------- persistência ----------------
-async function lerEstado() {
-  const est = {taxas: null, excecoes: [], auditoria: []};
-  let config = "", arquivos = [];
-  if (!db) return {est, config, arquivos};
-  const [cfg, tx, ex, au, ar] = await comPrazo(Promise.all([
-    db.doc("config/principal").get(), db.doc("estado/taxas").get(),
-    db.collection("excecoes").get(), db.collection("auditoria").get(), db.collection("arquivos").get()]), 30000);
-  if (cfg.exists) config = cfg.data().toml || "";
-  if (tx.exists) est.taxas = tx.data().linhas || [];
-  est.excecoes = ex.docs.map(d => d.data());
-  for (const d of au.docs) est.auditoria.push(...(d.data().linhas || []));
-  arquivos = ar.docs.map(d => Object.assign({doc: d.id}, d.data()))
-    .sort((a, b) => String(a.quando).localeCompare(String(b.quando)));
-  return {est, config, arquivos};
+// ---------------- leitor de PDF (só carrega quando aparece um PDF) ----------------
+let pdfPronto = null;
+function carregarScript(src) {
+  return new Promise((ok, falhou) => { const s = document.createElement("script"); s.src = src; s.onload = ok;
+    s.onerror = () => falhou(new Error("não consegui carregar " + src)); document.head.appendChild(s); });
+}
+function pdfjs() {
+  // o leitor roda na própria página (sem processo separado): mais simples e funciona em qualquer navegador
+  pdfPronto ||= (async () => {
+    await carregarScript("pdf.min.js");
+    await carregarScript("pdf.worker.min.js");
+    const lib = window.pdfjsLib;
+    lib.GlobalWorkerOptions.workerSrc = "pdf.worker.min.js";
+    return lib;
+  })();
+  return pdfPronto;
+}
+async function ler(nome, bytes) {
+  const precisaPdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+  return PMLeitores.lerArquivo(nome, bytes, precisaPdf ? await pdfjs() : null);
 }
 
+// ---------------- o que mudou e precisa ser salvo ----------------
+const semVista = (x) => JSON.stringify(Object.assign({}, x, {vista_em: null}));
+function tirarMarco() {
+  const b = app.banco;
+  return {aud: Math.max(0, ...b.auditoria.map(a => a.id)), exc: new Map(b.excecoes.map(x => [x.chave, semVista(x)])),
+    taxas: JSON.stringify(b.taxasLinhas), cfg: JSON.stringify(app.configJSON)};
+}
 async function salvarMudancas() {
-  const m = JSON.parse(await ses.mudancas());
-  if (!persiste) return;
+  const m = marco, b = app.banco;
+  marco = tirarMarco();
+  if (!persiste || !m) return;
   try {
-    const meses = {};
-    for (const l of m.auditoria) (meses[String(l.quando).slice(0, 7)] ||= []).push(l);
+    const aud = b.auditoria.filter(a => a.id > m.aud), meses = {};
+    for (const l of aud) (meses[String(l.quando).slice(0, 7)] ||= []).push(l);
     for (const [mes, linhas] of Object.entries(meses)) {
-      const ref = db.doc("auditoria/" + mes);
-      const s = await ref.get();
-      const velhas = s.exists ? (s.data().linhas || []) : [];
-      const ids = new Set(linhas.map(l => l.id));
+      const ref = db.doc("auditoria/" + mes), s = await ref.get();
+      const velhas = s.exists ? (s.data().linhas || []) : [], ids = new Set(linhas.map(l => l.id));
       await ref.set({linhas: velhas.filter(l => !ids.has(l.id)).concat(linhas)});
     }
-    for (const x of m.excecoes) await db.doc("excecoes/" + x.chave).set(x);
-    if (m.taxas) await db.doc("estado/taxas").set({linhas: m.taxas});
+    for (const x of b.excecoes) if (m.exc.get(x.chave) !== semVista(x)) await db.doc("excecoes/" + await idDoc(x.chave)).set(x);
+    if (marco.taxas !== m.taxas) await db.doc("estado/taxas").set({linhas: b.taxasLinhas});
+    if (marco.cfg !== m.cfg) await db.doc("config/principal").set({json: app.configJSON});
   } catch (e) {
     console.error(e);
     aviso("Atenção: a última alteração não foi salva (" + (e.code || e.message) + "). Ela vale só até fechar a página.");
   }
 }
 
-async function guardarArquivo(arq, file, r) {
-  // original + registros lidos ficam como anexos; o índice fica no banco de documentos
-  const tipoOrig = /\.pdf$/i.test(file.name) ? "application/pdf" : (/\.(csv|xls)$/i.test(file.name) ? "text/csv" : "text/plain");
-  const orig = await assets.upload(new Blob([arq], {type: tipoOrig}));
-  const regs = await assets.upload(new Blob([r.registros_json], {type: "application/json"}));
-  const doc = {nome: r.arquivo, tipo: r.tipo, sha: r.sha, quando: agoraLocal(), usuario,
-               original: orig.id, registros: regs.id, linhas: r.linhas, versao: r.versao};
-  await db.doc("arquivos/" + r.sha.slice(0, 40)).set(doc);
-}
-
-function agoraLocal() {
-  const d = new Date(), p = n => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
 // ---------------- telas ----------------
 function mostrar(html) {
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  $("pmcss").textContent = [...doc.querySelectorAll("style")].map(s => s.textContent).join("\n");
-  $("app").innerHTML = doc.body.innerHTML;
-  if (atual.caminho === "/relatorio" && downloads) {
-    const b = document.createElement("button");
-    b.textContent = "Baixar relatório (HTML)"; b.id = "baixarRel"; b.style.margin = "0 0 14px";
-    b.addEventListener("click", () => baixar("paymatch-relatorio.html", html));
-    const main = $("app").querySelector("main"); if (main) main.prepend(b);
-  }
+  $("app").innerHTML = html;
+  const b = $("baixarRel");
+  if (b) { if (downloads) b.addEventListener("click", () => baixar("paymatch-relatorio.html", relatorioAvulso())); else b.remove(); }
   if (!downloads) $("app").querySelectorAll("a[href^='/exportar/']").forEach(a => a.remove());
   window.scrollTo(0, 0);
 }
-
+function relatorioAvulso() {
+  return "<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
+    "<title>PayMatch – Relatório de conciliação</title><style>" + $("pmcss").textContent + "</style></head><body>" +
+    app.pagina("Relatório de conciliação", app.relatorio(), "").replace(/<nav>.*?<\/nav>/s, "") + "</body></html>";
+}
 async function baixar(nome, dados) {
   try { await downloads.save({filename: nome, data: dados}); }
   catch (e) { if (e.code !== "declined") aviso("Não foi possível baixar o arquivo (" + (e.code || e.message) + ")."); }
 }
-
 async function ir(metodo, caminho, q = {}, form = {}) {
   ocupado(metodo === "POST" ? "Salvando e conciliando…" : "Carregando…");
+  await respiro();
   try {
     const referer = atual.caminho + (Object.keys(atual.q).length ? "?" + new URLSearchParams(atual.q) : "");
-    const r = JSON.parse(await ses.requisicao(metodo, caminho, JSON.stringify(q), JSON.stringify(form), usuario, referer));
+    const r = app.responder(metodo, caminho, q, form, usuario, referer);
     if (metodo === "POST") await salvarMudancas();
-    if (caminho === "/cadastro" && metodo === "POST" && persiste) {
-      try { await db.doc("config/principal").set({toml: await ses.config_atual()}); }
-      catch (e) { aviso("Atenção: o cadastro de empresas não foi salvo (" + (e.code || e.message) + ")."); }
-    }
-    if (r.redirecionar) {
-      const u = new URL(r.redirecionar, "https://x");
-      return ir("GET", u.pathname, Object.fromEntries(u.searchParams));
-    }
+    if (r.redirecionar) { const u = new URL(r.redirecionar, "https://x"); return ir("GET", u.pathname, Object.fromEntries(u.searchParams)); }
     if (r.baixar) { if (downloads) await baixar(r.baixar, r.corpo); return; }
     atual = {caminho, q};
     mostrar(r.corpo);
@@ -239,34 +189,47 @@ async function ir(metodo, caminho, q = {}, form = {}) {
   finally { ocupado(false); }
 }
 
+async function guardarArquivo(bytes, nome, r, sha) {
+  const tipoOrig = /\.pdf$/i.test(nome) ? "application/pdf" : "text/plain";
+  const orig = await assets.upload(new Blob([bytes], {type: tipoOrig}));
+  const regs = await assets.upload(new Blob([PMPlataforma.registrosParaJSON(r.classe, r.registros)], {type: "application/json"}));
+  await db.doc("arquivos/" + sha.slice(0, 40)).set({nome: r.arquivo, tipo: r.tipo, classe: r.classe, sha, quando: agoraLocal(), usuario,
+    original: orig.id, registros: regs.id, linhas: r.registros.length, versao: VERSAO});
+}
 async function importar(files) {
   const resultados = [];
   let i = 0;
   for (const file of files) {
     i++;
     ocupado(`Lendo ${file.name} (${i} de ${files.length})…`);
-    await new Promise(r => setTimeout(r, 30));
-    const buf = new Uint8Array(await file.arrayBuffer());
-    const r = JSON.parse(await ses.ler(file.name, buf.slice()));
-    if (r.status === "ok") {
-      let salvo = false;
+    await respiro();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const sha = await sha256(bytes);
+      if (app.banco.temArquivo(sha)) { resultados.push({arquivo: file.name, status: "ok", mensagem: "já importado antes (nada mudou)"}); continue; }
+      const r = await ler(file.name, bytes);
+      if (r.status !== "ok") { resultados.push({arquivo: file.name, status: "erro", mensagem: r.mensagem || "não consegui ler"}); continue; }
+      let nota = persiste ? "" : " (só nesta sessão)";
       if (persiste && assets) {
         ocupado(`Guardando ${file.name}…`);
-        try { await guardarArquivo(buf, file, r); salvo = true; }
-        catch (e) { console.error(e); r.aviso = e.code || e.message; }
-      }
-      r.mensagem = (await ses.gravar_novo(r.arquivo, r.tipo, r.sha, r.registros_json, usuario)) +
-        (salvo ? "" : (persiste ? ` (atenção: não ficou guardado: ${r.aviso})` : " (só nesta sessão)"));
-      delete r.registros_json;
+        try { await guardarArquivo(bytes, file.name, r, sha); }
+        catch (e) { console.error(e); nota = ` (atenção: não ficou guardado: ${e.code || e.message})`; }
+      } else if (persiste) nota = " (só nesta sessão: seu acesso não permite guardar arquivos)";
+      const [lidos, novos] = app.banco.registrar(r.arquivo, r.tipo, sha, r.registros, usuario, agoraLocal());
+      resultados.push({arquivo: r.arquivo, status: "ok", mensagem: `${r.tipo}: ${lidos} registros, ${novos} novos` + nota});
+    } catch (e) {
+      console.error(e);
+      resultados.push({arquivo: file.name, status: "erro", mensagem: "não consegui ler: " + e.message});
     }
-    resultados.push({arquivo: r.arquivo, status: r.status, mensagem: r.mensagem});
   }
   ocupado("Conciliando…");
-  await new Promise(r => setTimeout(r, 30));
-  const html = await ses.painel_importacao(JSON.stringify(resultados));
-  await salvarMudancas();
-  atual = {caminho: "/", q: {}};
-  mostrar(html);
+  await respiro();
+  try {
+    const html = app.painelImportacao(resultados);
+    await salvarMudancas();
+    atual = {caminho: "/", q: {}};
+    mostrar(html);
+  } catch (e) { console.error(e); aviso("Erro: " + e.message); }
   ocupado(false);
 }
 
@@ -275,7 +238,6 @@ function formObj(form, submitter) {
   for (const [k, v] of fd.entries()) if (typeof v === "string" && !(k in o)) o[k] = v;
   return o;
 }
-
 $("app").addEventListener("click", ev => {
   const a = ev.target.closest("a[href]");
   if (!a) return;
@@ -285,89 +247,83 @@ $("app").addEventListener("click", ev => {
   const u = new URL(href, "https://x");
   ir("GET", u.pathname, Object.fromEntries(u.searchParams));
 });
-
 $("app").addEventListener("submit", ev => {
   const form = ev.target;
   ev.preventDefault();
   const acao = form.getAttribute("action") || atual.caminho;
   const metodo = (form.getAttribute("method") || "get").toUpperCase();
   const arquivo = form.querySelector("input[type=file]");
-  if (arquivo) {
-    if (arquivo.files.length) importar([...arquivo.files]);
-    return;
-  }
+  if (arquivo) { if (arquivo.files.length) importar([...arquivo.files]); return; }
   const dados = formObj(form, ev.submitter);
   if (metodo === "GET") ir("GET", acao, dados); else ir("POST", acao, {}, dados);
 });
-
-$("app").addEventListener("change", ev => {
-  // seleção de status nas exceções salva na hora quando o formulário pede
-  const f = ev.target.closest("form[data-auto]");
-  if (f) f.requestSubmit();
-});
+$("app").addEventListener("change", ev => { const f = ev.target.closest("form[data-auto]"); if (f) f.requestSubmit(); });
 
 // ---------------- início ----------------
+async function lerEstado() {
+  const est = {taxas: null, excecoes: [], auditoria: []};
+  const [cfg, tx, ex, au, ar] = await comPrazo(Promise.all([
+    db.doc("config/principal").get(), db.doc("estado/taxas").get(),
+    db.collection("excecoes").get(), db.collection("auditoria").get(), db.collection("arquivos").get()]), 30000, "ler os dados salvos");
+  const config = cfg.exists ? (cfg.data().json || null) : null;
+  if (tx.exists) est.taxas = tx.data().linhas || null;
+  est.excecoes = ex.docs.map(d => d.data()).filter(x => x && x.chave);
+  for (const d of au.docs) est.auditoria.push(...(d.data().linhas || []));
+  const arquivos = ar.docs.map(d => Object.assign({doc: d.id}, d.data())).sort((a, b) => String(a.quando).localeCompare(String(b.quando)));
+  return {est, config, arquivos};
+}
 async function iniciar() {
-  etapa("Carregando o PayMatch…", 5);
-  const pacote = await comPrazo((await fetch("paymatch.json")).text(), 60000, "baixar o PayMatch");
-  etapa("Carregando o motor de conciliação…", 10);
-  versaoLeitores = await comPrazo(iniciarMotor(pacote), 180000, "carregar o motor de conciliação");
-  etapa("Conectando ao armazenamento…", 48);
+  etapa("Conectando ao armazenamento…", 15);
   [db, assets, downloads, user] = await Promise.all([cap("db"), cap("assets"), cap("downloads"), cap("user")]);
   try { if (user && !(await user.isOwner())) usuario = "colaborador"; } catch (e) {}
-
-  let lido = {est: {taxas: null, excecoes: [], auditoria: []}, config: "", arquivos: []};
+  let lido = {est: {taxas: null, excecoes: [], auditoria: []}, config: null, arquivos: []};
   if (db) {
+    etapa("Lendo os dados salvos…", 25);
     try { lido = await lerEstado(); persiste = true; }
     catch (e) { console.error(e); aviso("Não consegui ler os dados salvos (" + (e.code || e.message) + "). Nada do que fizer agora será guardado."); }
-  } else {
-    aviso("Modo de demonstração: o armazenamento não está disponível aqui, então nada do que fizer será guardado.");
-  }
+  } else aviso("Modo de demonstração: o armazenamento não está disponível aqui, então nada do que fizer será guardado.");
   if (persiste && !assets) aviso("Você pode consultar e tratar exceções, mas só quem edita a plataforma pode enviar arquivos que fiquem guardados.");
 
-  await ses.iniciar(lido.config, JSON.stringify(lido.est), new Date().getTimezoneOffset());
+  app = new PMPlataforma.App(lido.config || {});
+  app.banco.restaurar(lido.est);
   const n = lido.arquivos.length;
   let k = 0;
   for (const a of lido.arquivos) {
     k++;
-    etapa(`Carregando ${a.nome} (${k} de ${n})…`, 50 + Math.round(40 * k / Math.max(n, 1)));
+    etapa(`Carregando ${a.nome} (${k} de ${n})…`, 30 + Math.round(60 * k / Math.max(n, 1)));
+    await respiro();
     try {
-      let texto;
-      if (a.versao !== versaoLeitores && a.original) {
-        // leitor mudou: relê o arquivo original e guarda os registros novos
-        const orig = new Uint8Array(await (await fetch("/_blob/" + a.original)).arrayBuffer());
-        const r = JSON.parse(await ses.ler(a.nome, orig));
+      let regs;
+      if (a.versao !== VERSAO && a.original) { // leitor mudou: relê o original e guarda os registros novos
+        const orig = new Uint8Array(await (await comPrazo(fetch("/_blob/" + a.original), 60000, "baixar " + a.nome)).arrayBuffer());
+        const r = await ler(a.nome, orig);
         if (r.status !== "ok") throw new Error(r.mensagem);
-        texto = r.registros_json;
+        regs = r.registros;
         if (assets) {
           try {
-            const regs = await assets.upload(new Blob([texto], {type: "application/json"}));
+            const id = await assets.upload(new Blob([PMPlataforma.registrosParaJSON(r.classe, regs)], {type: "application/json"}));
             const {doc, ...resto} = a;
-            await db.doc("arquivos/" + doc).set(Object.assign(resto, {registros: regs.id, versao: r.versao, linhas: r.linhas}));
+            await db.doc("arquivos/" + doc).set(Object.assign(resto, {tipo: r.tipo, classe: r.classe, registros: id.id, versao: VERSAO, linhas: regs.length}));
           } catch (e) { console.error(e); }
         }
       } else {
-        texto = await (await fetch("/_blob/" + a.registros)).text();
+        regs = PMPlataforma.registrosDeJSON(await (await comPrazo(fetch("/_blob/" + a.registros), 60000, "baixar " + a.nome)).text());
       }
-      await ses.gravar_salvo(a.nome, a.tipo, a.sha, texto, a.quando, a.usuario || "");
-    } catch (e) {
-      console.error(e);
-      aviso(`Não consegui carregar ${a.nome}: ${e.message}`);
-    }
-    await new Promise(r => setTimeout(r, 0));
+      app.banco.registrar(a.nome, a.tipo, a.sha, regs, a.usuario || "", a.quando, false);
+    } catch (e) { console.error(e); aviso(`Não consegui carregar ${a.nome}: ${e.message}`); }
   }
   etapa("Conciliando…", 94);
-  await new Promise(r => setTimeout(r, 30));
-  await ses.abrir();
+  await respiro();
+  marco = null;
+  app.atualizar();
+  marco = {aud: Math.max(0, ...lido.est.auditoria.map(a => a.id)), exc: new Map(lido.est.excecoes.map(x => [x.chave, semVista(x)])),
+    taxas: JSON.stringify(lido.est.taxas || []), cfg: JSON.stringify(lido.config)};
   await salvarMudancas();
-  if (persiste && !lido.config) {
-    try { await db.doc("config/principal").set({toml: await ses.config_atual()}); } catch (e) {}
-  }
   etapa("Pronto", 100);
   clearInterval(relogio);
   $("carga").remove();
   $("app").hidden = false;
-  await ir("GET", n ? "/" : (lido.config ? "/" : "/cadastro"));
+  await ir("GET", "/");
 }
 iniciar().catch(falha);
 }

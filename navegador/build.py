@@ -1,31 +1,37 @@
-"""Monta a versão da plataforma que roda no navegador (Pyodide).
+"""Monta a versão da plataforma que roda no navegador (motor em JavaScript, sem downloads externos).
 
     python navegador/build.py [pasta_saida]   # padrão: navegador/dist
 
-Gera index.html (com a logo embutida) e paymatch.json (pacote paymatch + pypdf).
+Gera index.html (logo e estilos embutidos), os scripts do motor (js/*.js) e o leitor de PDF
+(pdf.min.js e pdf.worker.min.js, do pacote pdfjs-dist 3.11.174). O leitor de PDF vem de
+navegador/vendor/ ou, se não estiver lá, de PDFJS_DIR (pasta build/ do pdfjs-dist).
 """
 import base64
+import os
+import shutil
 import sys
-import json
 from pathlib import Path
 
-import pypdf
-
 RAIZ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RAIZ))
+from paymatch.web import CSS_APP  # noqa: E402
+
 saida = Path(sys.argv[1]) if len(sys.argv) > 1 else RAIZ / "navegador" / "dist"
-saida.mkdir(parents=True, exist_ok=True)
+if saida.exists():
+    shutil.rmtree(saida)
+saida.mkdir(parents=True)
 
-logo = base64.b64encode((RAIZ / "paymatch" / "logo.png").read_bytes()).decode()
+logo = "data:image/png;base64," + base64.b64encode((RAIZ / "paymatch" / "logo.png").read_bytes()).decode()
 html = (RAIZ / "navegador" / "index.html").read_text(encoding="utf-8")
-(saida / "index.html").write_text(html.replace("__LOGO__", "data:image/png;base64," + logo), encoding="utf-8")
+(saida / "index.html").write_text(html.replace("__LOGO__", logo).replace("__CSS__", CSS_APP), encoding="utf-8")
+for f in ("nucleo.js", "leitores.js", "plataforma.js"):
+    shutil.copy(RAIZ / "navegador" / "js" / f, saida / f)
 
-# pacote como JSON {caminho: texto}; arquivos binários (a logo) vão em base64 com prefixo "b64:"
-pacote = {}
-for base, pasta in ((RAIZ, RAIZ / "paymatch"), (Path(pypdf.__file__).parent.parent, Path(pypdf.__file__).parent)):
-    for f in sorted(pasta.rglob("*")):
-        if f.is_file() and f.suffix in (".py", ".png", ".typed") and "__pycache__" not in f.parts:
-            chave = f.relative_to(base).as_posix()
-            pacote[chave] = ("b64:" + base64.b64encode(f.read_bytes()).decode()) if f.suffix == ".png" \
-                else f.read_text(encoding="utf-8")
-(saida / "paymatch.json").write_text(json.dumps(pacote, ensure_ascii=False), encoding="utf-8")
-print(saida / "index.html", (saida / "paymatch.json").stat().st_size // 1024, "KB")
+origens = [RAIZ / "navegador" / "vendor", Path(os.environ.get("PDFJS_DIR", "/tmp/js/node_modules/pdfjs-dist/build"))]
+for f in ("pdf.min.js", "pdf.worker.min.js"):
+    src = next((o / f for o in origens if (o / f).exists()), None)
+    if not src:
+        sys.exit(f"faltou {f}: rode `npm i pdfjs-dist@3.11.174` e aponte PDFJS_DIR para node_modules/pdfjs-dist/build")
+    shutil.copy(src, saida / f)
+for f in sorted(saida.iterdir()):
+    print(f.name, f.stat().st_size // 1024, "KB")
