@@ -1,8 +1,8 @@
 # PayMatch
 
 Conciliação de vendas de cartão com o extrato bancário. Esta primeira versão
-cruza os relatórios de vendas da **Stone** e da **Cielo** com os extratos **OFX
-do Itaú e do Bradesco** e aponta:
+cruza os relatórios de vendas da **Stone** e da **Cielo** com os extratos do
+**Itaú e do Bradesco** (OFX ou o PDF do internet banking) e aponta:
 
 | Ocorrência | O que significa |
 |---|---|
@@ -17,7 +17,7 @@ do Itaú e do Bradesco** e aponta:
 | Líquido incoerente | bruto − taxa ≠ líquido no próprio arquivo |
 | Estabelecimento sem cadastro / Taxa não cadastrada | falta cadastro para auditar |
 
-Não precisa instalar nada além do Python 3.11 ou mais novo.
+Precisa do Python 3.11 ou mais novo. Para ler extrato em PDF: `pip install pypdf`.
 
 ## Uso rápido
 
@@ -89,6 +89,17 @@ pequenas mudanças de nome de coluna se resolvem acrescentando um apelido.
   parcelas, valor bruto, taxas/tarifas, valor líquido, NSU/DOC, autorização, TID.
 - **OFX** 1.x (SGML) e 2.x (XML) de qualquer banco; Itaú (341) e Bradesco (237)
   são reconhecidos pelo código.
+- **PDF do internet banking PJ** do Itaú ("Lançamentos do período") e do
+  Bradesco ("Extrato Mensal / Por Período"). Validado com extratos reais de
+  novembro/2026. A leitura é conferida contra os saldos impressos no extrato
+  (linha a linha no Bradesco, saldo do dia no Itaú) e contra os totais do
+  período; se algo não fechar, o arquivo é recusado com o motivo em vez de
+  entrar com erro.
+- A origem de cada crédito é reconhecida pela descrição: Stone, Cielo, e também
+  Ticket, Alelo, Pluxee, Valecard e VR (cartões frota e benefício, ainda sem
+  importador de vendas). No Itaú a Stone informa bandeira e produto
+  (`RECEBIMENTO STONE MAST ... DB0587...` = Mastercard débito), e o motor usa
+  isso para casar cada crédito com a parte certa das vendas do dia.
 
 ## Próximos passos
 

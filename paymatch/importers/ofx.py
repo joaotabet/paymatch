@@ -39,6 +39,7 @@ def importar_ofx(caminho: str | Path, banco: str | None = None) -> list[CreditoB
             descricao=descricao,
             fitid=_tag(bloco, "FITID"),
             adquirente=identificar_adquirente(descricao),
+            bandeira=pistas(descricao)[0], produto=pistas(descricao)[1],
             origem=f"{caminho.name}:#{n}",
         ))
     return creditos
@@ -46,16 +47,44 @@ def importar_ofx(caminho: str | Path, banco: str | None = None) -> list[CreditoB
 
 PALAVRAS_ADQUIRENTE = {
     "stone": ["stone", "pagar me", "pagarme"],
-    "cielo": ["cielo"],
+    "cielo": ["cielo s a", "cielo sa", "cielo vda", "cielo s.a", "cielo instituicao", "cred venda cielo",
+              "cielo antecipacao", "cielo vendas"],
     "fitcard": ["fitcard", "fit card"],
-    "rede": ["redecard", " rede "],
+    "rede": ["redecard", " rede s a"],
     "getnet": ["getnet"],
+    # cartões frota / benefício (ainda sem importador de vendas)
+    "ticket": ["ticket solucoes", "ticket servicos", "edenred"],
+    "alelo": ["alelo"],
+    "pluxee": ["pluxee", "sodexo"],
+    "valecard": ["valecard"],
+    "vr": ["vr beneficios"],
 }
+
+# Pix de teste de cadastro (ex.: "Cielo Bank - KYC", R$ 0,01) não é repasse
+IGNORAR = ["cielo bank"]
 
 
 def identificar_adquirente(descricao: str) -> str:
     t = f" {normalizar(descricao)} "
+    if any(k in t for k in IGNORAR):
+        return ""
     for adq, chaves in PALAVRAS_ADQUIRENTE.items():
         if any(k in t for k in chaves):
             return adq
     return ""
+
+
+def pistas(descricao: str) -> tuple[str, str]:
+    """Bandeira e produto quando o banco os informa (Itaú: "RECEBIMENTO STONE MAST ... DB0587...")."""
+    t = f" {normalizar(descricao)} "
+    bandeira = next((b for b, ks in {"mastercard": [" mast", "master"], "visa": [" visa "],
+                                     "elo": [" elo "], "amex": [" amex "], "hipercard": [" hiper"]}.items()
+                     if any(k in t for k in ks)), "")
+    if " pix " in t:
+        return "pix", "pix"
+    produto = ""
+    if re.search(r" db\d| debito ", t):
+        produto = "debito"
+    elif re.search(r" cd\d| credito ", t):
+        produto = "credito"
+    return bandeira, produto

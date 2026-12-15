@@ -214,8 +214,9 @@ def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config)
     _casar_em_passadas([r for r in recebimentos if r.status != PREVISTO], partes, creditos, cfg,
                        ocorrencias)
 
+    com_vendas = {v.adquirente for v in vendas}
     for c in creditos:
-        if c.adquirente and not c.usado:
+        if c.adquirente in com_vendas and not c.usado:
             ocorrencias.append(Ocorrencia(
                 CREDITO_SEM_VENDA, c.adquirente, c.cnpj, c.data,
                 f"Crédito de {brl(c.valor)} em {c.banco} {c.conta} ({c.descricao}) sem venda "
@@ -237,6 +238,11 @@ def _candidatos(r: Recebimento, creditos, cfg: Config, dias: int):
                    if not c.usado and c.adquirente == r.adquirente
                    and (not c.cnpj or not r.cnpj or c.cnpj == r.cnpj)
                    and r.data_prevista <= c.data <= limite), key=lambda c: c.data)
+
+
+def _compativel(c: CreditoBancario, chave: tuple) -> bool:
+    bandeira, produto = chave
+    return (not c.bandeira or c.bandeira == bandeira) and (not c.produto or c.produto == produto)
 
 
 def _casar_em_passadas(pendentes: list[Recebimento], partes, creditos, cfg: Config, ocorrencias):
@@ -261,8 +267,8 @@ def _casar_em_passadas(pendentes: list[Recebimento], partes, creditos, cfg: Conf
     def separado(r, dias):
         livres = _candidatos(r, creditos, cfg, dias)
         usados = []
-        for valor in sorted(partes[id(r)].values(), reverse=True):
-            c = next((c for c in livres if abs(c.valor - valor) <= tol), None)
+        for chave, valor in sorted(partes[id(r)].items(), key=lambda kv: -kv[1]):
+            c = next((c for c in livres if abs(c.valor - valor) <= tol and _compativel(c, chave)), None)
             if c is None:
                 return False
             usados.append(c)
@@ -286,17 +292,22 @@ def _casar_em_passadas(pendentes: list[Recebimento], partes, creditos, cfg: Conf
         if cands:
             # casa as partes que batem e compara o resto com o crédito mais próximo
             usados, restante = [], Decimal("0")
-            for valor in sorted(partes[id(r)].values(), reverse=True):
-                c = next((c for c in cands if c not in usados and abs(c.valor - valor) <= tol), None)
+            for chave, valor in sorted(partes[id(r)].items(), key=lambda kv: -kv[1]):
+                c = next((c for c in cands if c not in usados and abs(c.valor - valor) <= tol
+                          and _compativel(c, chave)), None)
                 if c:
                     usados.append(c)
                 else:
                     restante += valor
             livres = [c for c in cands if c not in usados]
-            if not usados or not livres:
-                usados, livres, restante = [], cands, r.esperado
-            mais_proximo = min(livres, key=lambda c: abs(c.valor - restante))
-            _usar(r, usados + [mais_proximo])
+            if not usados:
+                livres, restante = cands, r.esperado
+            if livres:
+                mais_proximo = min(livres, key=lambda c: abs(c.valor - restante))
+                usados = usados + [mais_proximo]
+            else:
+                mais_proximo = usados[0]  # uma parte do pagamento simplesmente não caiu
+            _usar(r, usados)
             r.status = DIVERGENTE
             tipo = DEPOSITO_MENOR if r.diferenca < 0 else DEPOSITO_MAIOR
             ocorrencias.append(Ocorrencia(

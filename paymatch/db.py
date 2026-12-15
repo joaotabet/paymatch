@@ -35,7 +35,7 @@ CREATE INDEX IF NOT EXISTS ix_vendas_data ON vendas(data_venda);
 CREATE TABLE IF NOT EXISTS creditos (
     id INTEGER PRIMARY KEY, arquivo_id INTEGER REFERENCES arquivos(id), chave TEXT NOT NULL UNIQUE,
     banco TEXT, conta TEXT, data TEXT, valor INTEGER, descricao TEXT, fitid TEXT, adquirente TEXT,
-    origem TEXT
+    origem TEXT, bandeira TEXT DEFAULT '', produto TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS excecoes (
     id INTEGER PRIMARY KEY, chave TEXT NOT NULL UNIQUE, tipo TEXT, adquirente TEXT, cnpj TEXT,
@@ -75,6 +75,11 @@ class Banco:
         self.con = sqlite3.connect(str(caminho), check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(ESQUEMA)
+        for coluna in ("bandeira", "produto"):  # bancos criados na versão 0.1
+            try:
+                self.con.execute(f"ALTER TABLE creditos ADD COLUMN {coluna} TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
 
     # ---------------- importação ----------------
     def ja_importado(self, conteudo: bytes) -> sqlite3.Row | None:
@@ -118,9 +123,9 @@ class Banco:
                     chave = hashlib.sha1(f"{base}#{vistos[base]}".encode()).hexdigest()
                     cur = self.con.execute(
                         "INSERT OR IGNORE INTO creditos(arquivo_id,chave,banco,conta,data,valor,"
-                        "descricao,fitid,adquirente,origem) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        "descricao,fitid,adquirente,origem,bandeira,produto) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                         (arq, chave, r.banco, r.conta, r.data.isoformat(), _cent(r.valor),
-                         r.descricao, r.fitid, r.adquirente, r.origem))
+                         r.descricao, r.fitid, r.adquirente, r.origem, r.bandeira, r.produto))
                 novos += cur.rowcount
             self.con.execute("UPDATE arquivos SET novos=? WHERE id=?", (novos, arq))
             self.auditar(usuario, "importar", nome, "", f"{tipo}: {len(registros)} lidos, {novos} novos")
@@ -144,7 +149,8 @@ class Banco:
         creditos = [CreditoBancario(
             banco=r["banco"], conta=r["conta"], data=date.fromisoformat(r["data"]),
             valor=_dec(r["valor"]), descricao=r["descricao"], fitid=r["fitid"],
-            adquirente=r["adquirente"], origem=r["origem"])
+            adquirente=r["adquirente"], origem=r["origem"], bandeira=r["bandeira"] or "",
+            produto=r["produto"] or "")
             for r in self.con.execute("SELECT * FROM creditos ORDER BY data, id")]
         return vendas, creditos
 

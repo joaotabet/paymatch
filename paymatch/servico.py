@@ -7,10 +7,11 @@ from pathlib import Path
 from .cli import detectar
 from .config import Config
 from .db import Banco
-from .importers import importar_cielo, importar_ofx, importar_stone
+from .importers import importar_cielo, importar_extrato_pdf, importar_ofx, importar_stone
 from .motor import Resultado, conciliar
 
-LEITORES = {"stone": importar_stone, "cielo": importar_cielo, "ofx": importar_ofx}
+LEITORES = {"stone": importar_stone, "cielo": importar_cielo, "ofx": importar_ofx,
+            "pdf": importar_extrato_pdf}
 
 
 def importar(banco: Banco, nome: str, conteudo: bytes, usuario: str = "") -> dict:

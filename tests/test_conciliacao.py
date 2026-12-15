@@ -49,12 +49,12 @@ def test_erros_plantados_sao_encontrados(resultado):
     # Stone cobrou 2,39% em vez de 1,99% no Posto Rodovia
     assert t[motor.TAXA_ACIMA] and all(o.adquirente == "stone" for o in t[motor.TAXA_ACIMA])
     assert {o.cnpj for o in t[motor.TAXA_ACIMA]} == {"11222333000262"}
-    # depósito da Stone que não caiu
-    (nao,) = t[motor.NAO_ENCONTRADO]
-    assert nao.adquirente == "stone" and nao.cnpj == "11222333000181"
-    # aluguel de POS descontado pela Cielo
-    (menor,) = t[motor.DEPOSITO_MENOR]
-    assert menor.adquirente == "cielo" and menor.diferenca == Decimal("89.90")
+    # crédito Stone (Mastercard débito) que não caiu: o resto do dia casou, a diferença é a parte
+    # que faltou; e a Cielo descontou aluguel de POS
+    menores = {o.adquirente: o for o in t[motor.DEPOSITO_MENOR]}
+    assert set(menores) == {"stone", "cielo"} and len(t[motor.DEPOSITO_MENOR]) == 2
+    assert menores["stone"].cnpj == "11222333000181" and menores["stone"].diferenca > 1000
+    assert menores["cielo"].diferenca == Decimal("89.90")
     # depósito Cielo com atraso de 1 dia útil
     (atr,) = t[motor.DEPOSITO_ATRASADO]
     assert atr.adquirente == "cielo" and atr.cnpj == "11222333000181"

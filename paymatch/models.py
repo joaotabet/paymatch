@@ -38,5 +38,7 @@ class CreditoBancario:
     fitid: str = ""
     adquirente: str = ""       # identificado pela descrição
     cnpj: str = ""
+    bandeira: str = ""         # pista tirada da descrição (ex.: "STONE MAST ... DB")
+    produto: str = ""
     usado: bool = field(default=False, compare=False)
     origem: str = ""

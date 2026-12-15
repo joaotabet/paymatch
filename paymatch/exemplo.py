@@ -110,7 +110,8 @@ def gerar(pasta: str | Path, inicio: date = date(2026, 11, 30), dias: int = 7,
                                        (" Parcelado" if parcelas > 1 else ""),
                                        f"{nsu:010d}{p}", str(parcelas), str(p), _br(b_parc), _br(liq),
                                        _br(desc), f"{dp:%d/%m/%Y}", card, aut])
-                    pagamentos[(banco, f"{ag}/{ct}", "stone", dp, "")] += liq
+                    # Stone paga um crédito por bandeira e produto (visto no extrato real do Itaú)
+                    pagamentos[(banco, f"{ag}/{ct}", "stone", dp, f"{bandeira}-{produto}")] += liq
                 else:
                     forma = {"debito": "Débito à vista", "credito": "Crédito à vista"}[produto]
                     if parcelas > 1:
@@ -147,7 +148,8 @@ def gerar(pasta: str | Path, inicio: date = date(2026, 11, 30), dias: int = 7,
         cont += 1
         emp = next(e for e in EMPRESAS if f"{e[5]}/{e[6]}" == conta)
         # ERRO PLANTADO: depósito da Stone do Posto Avenida some em um dia
-        if adq == "stone" and emp[0] == EMPRESAS[0][0] and dp == somar_dias_uteis(inicio, 2):
+        if adq == "stone" and emp[0] == EMPRESAS[0][0] and dp == somar_dias_uteis(inicio, 2) \
+                and chave == "Mastercard-debito":
             continue
         # ERRO PLANTADO: Cielo desconta aluguel de POS sem aviso
         if adq == "cielo" and emp[0] == EMPRESAS[1][0] and dp == somar_dias_uteis(inicio, 3) \
@@ -157,9 +159,11 @@ def gerar(pasta: str | Path, inicio: date = date(2026, 11, 30), dias: int = 7,
         if adq == "cielo" and emp[0] == EMPRESAS[0][0] and dp == somar_dias_uteis(inicio, 4) \
                 and chave == "Visa-debito":
             dp = somar_dias_uteis(dp, 1)
-        memo = {("itau", "stone"): "TED 197.0001 STONE INSTITUICAO",
+        band, prod = chave.split("-")
+        abrev = {"Mastercard": "MAST", "Visa": "VISA", "Elo": "ELO", "Pix": "PIX"}.get(band, band.upper())
+        memo = {("itau", "stone"): f"RECEBIMENTO STONE {abrev} {'CD' if prod == 'credito' else 'DB' if prod == 'debito' else ''}0587107067",
                 ("itau", "cielo"): "CIELO S A VENDAS CARTAO",
-                ("bradesco", "stone"): "TRANSF CC STONE PAGAMENTOS",
+                ("bradesco", "stone"): f"TRANSF CC STONE PAGAMENTOS {abrev}",
                 ("bradesco", "cielo"): "CRED VENDA CIELO"}[(banco, adq)]
         lancamentos[(banco, conta)].append((dp, valor, memo, f"{dp:%Y%m%d}{cont:05d}"))
 

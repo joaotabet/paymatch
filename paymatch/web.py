@@ -100,7 +100,7 @@ class App:
             out.append(f"<div class='card {cls}'><div class='r'>{e(rot)}</div><div class='v'>{e(val)}</div></div>")
         out.append("</div>")
         out.append("<div class='box'><b>Importar arquivos</b><p class='muted'>Relatórios de vendas da Stone "
-                   "e da Cielo (CSV) e extratos OFX do Itaú e do Bradesco. Pode mandar vários de uma vez; "
+                   "e da Cielo (CSV) e extratos do Itaú e do Bradesco (OFX ou PDF). Pode mandar vários de uma vez; "
                    "arquivos repetidos são ignorados.</p><form class='inline' method='post' "
                    "action='/importar' enctype='multipart/form-data'><input type='file' name='arquivos' "
                    "multiple required><button>Importar e conciliar</button></form></div>")

@@ -41,7 +41,7 @@ def test_fila_de_excecoes_preserva_trabalho_manual(tmp_path, pasta):
     cfg = carregar_config(pasta / "config.toml")
     _, sync = reconciliar(banco, cfg)
     assert sync["novas"] > 0
-    (menor,) = banco.excecoes(tipo="Depósito a menor")
+    (menor,) = [x for x in banco.excecoes(tipo="Depósito a menor") if x["adquirente"] == "cielo"]
     banco.mudar_status(menor["id"], "recuperada", "aluguel POS estornado", "joao")
     assert banco.painel()["recuperado"] == Decimal("89.90")
 
@@ -60,12 +60,12 @@ def test_excecao_some_quando_deposito_chega(tmp_path, pasta):
     _importar_tudo(banco, pasta)
     cfg = carregar_config(pasta / "config.toml")
     _, _ = reconciliar(banco, cfg)
-    (nao,) = banco.excecoes(tipo="Depósito não encontrado")
+    (nao,) = [x for x in banco.excecoes(tipo="Depósito a menor") if x["adquirente"] == "stone"]
     valor = Decimal(nao["impacto"]) / 100
     ofx = (
         "OFXHEADER:100\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKACCTFROM><BANKID>0341\n"
         "<BRANCHID>0912\n<ACCTID>456781\n</BANKACCTFROM><BANKTRANLIST>\n<STMTTRN>\n<TRNTYPE>CREDIT\n"
-        f"<DTPOSTED>{nao['data'].replace('-', '')}\n<TRNAMT>{valor}\n<FITID>X1\n<MEMO>STONE PAGAMENTO\n"
+        f"<DTPOSTED>{nao['data'].replace('-', '')}\n<TRNAMT>{valor}\n<FITID>X1\n<MEMO>RECEBIMENTO STONE MAST DB0587107067\n"
         "</STMTTRN>\n</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>\n")
     importar(banco, "extra.ofx", ofx.encode())
     _, sync = reconciliar(banco, cfg)

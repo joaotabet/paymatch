@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .config import carregar_config
-from .importers import importar_cielo, importar_ofx, importar_stone
+from .importers import importar_cielo, importar_extrato_pdf, importar_ofx, importar_stone
 from .motor import conciliar
 from .relatorio import gerar_html, salvar_csv
 from .util import brl, ler_texto, normalizar
@@ -21,6 +21,8 @@ def detectar(arquivo: Path) -> str | None:
     nome = arquivo.name.lower()
     if arquivo.suffix.lower() == ".ofx":
         return "ofx"
+    if arquivo.suffix.lower() == ".pdf":
+        return "pdf"
     if arquivo.suffix.lower() not in (".csv", ".txt"):
         return None
     if "stone" in nome:
@@ -47,6 +49,8 @@ def carregar_pasta(arquivos: list[Path]):
             vendas += importar_cielo(a)
         elif tipo == "ofx":
             creditos += importar_ofx(a)
+        elif tipo == "pdf":
+            creditos += importar_extrato_pdf(a)
         else:
             ignorados.append(a)
     return vendas, creditos, ignorados
