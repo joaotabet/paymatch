@@ -1,6 +1,7 @@
 """Saídas: relatório HTML autocontido e planilhas CSV (abrem no Excel)."""
 from __future__ import annotations
 
+import base64
 import csv
 import html
 from collections import defaultdict
@@ -59,25 +60,50 @@ def _ordenar(ocorrencias):
     return sorted(ocorrencias, key=lambda o: (chave(o)[0], -o.diferenca))
 
 
+def _logo_data_uri() -> str:
+    try:
+        dados = (Path(__file__).parent / "logo.png").read_bytes()
+    except OSError:
+        return ""
+    return "data:image/png;base64," + base64.b64encode(dados).decode()
+
+
+LOGO = _logo_data_uri()
+LOGO_IMG = f"<img src='{LOGO}' alt='PayMatch'>" if LOGO else ""
+FONTES = ("<link rel='preconnect' href='https://fonts.gstatic.com' crossorigin>"
+          "<link rel='stylesheet' href='https://fonts.googleapis.com/css2?family=Inter:wght@400;600"
+          "&family=Montserrat:wght@600;700&display=swap'>")
+
 CSS = """
-body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#f6f7f9;color:#1d2433}
-header{background:#14365d;color:#fff;padding:20px 32px}header h1{margin:0;font-size:22px}
-header p{margin:4px 0 0;opacity:.8;font-size:14px}main{padding:24px 32px;max-width:1280px}
+:root{--azul:#022249;--azul2:#0b3a73;--verde:#40af03;--verde-esc:#2b7a00;--fundo:#f4f7fb;--tinta:#13203a;
+--linha:#e3e8f0;--suave:#5a6780}
+body{font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:var(--fundo);
+color:var(--tinta)}
+h1,h2,.card .v,nav a{font-family:Montserrat,Inter,system-ui,sans-serif}
+header{background:#fff;color:var(--azul);padding:14px 32px;display:flex;align-items:center;gap:24px;
+flex-wrap:wrap;border-bottom:4px solid var(--verde)}
+header img{height:52px;width:auto;display:block}header h1{margin:0;font-size:20px;color:var(--azul)}
+header p{margin:2px 0 0;color:var(--suave);font-size:14px}header .t{flex:1;min-width:200px}
+main{padding:24px 32px;max-width:1280px}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:24px}
-.card{background:#fff;border-radius:8px;padding:14px 16px;box-shadow:0 1px 2px #0001}
-.card .r{font-size:12px;color:#5b6475;text-transform:uppercase;letter-spacing:.03em}
-.card .v{font-size:20px;font-weight:600;margin-top:4px}.alerta .v{color:#b42318}
-h2{font-size:17px;margin:28px 0 10px}table{border-collapse:collapse;width:100%;background:#fff;
-border-radius:8px;overflow:hidden;box-shadow:0 1px 2px #0001;font-size:13px}
-th,td{padding:7px 10px;border-bottom:1px solid #eceef2;text-align:left;vertical-align:top}
-th{background:#f0f2f5;font-weight:600}td.n{text-align:right;white-space:nowrap}
+.card{background:#fff;border-radius:10px;padding:14px 16px;box-shadow:0 1px 3px #02224914;
+border:1px solid var(--linha)}
+.card .r{font-size:12px;color:var(--suave)}
+.card .v{font-size:20px;font-weight:700;margin-top:4px;color:var(--azul)}.alerta .v{color:#b42318}
+h2{font-size:17px;margin:28px 0 10px;color:var(--azul)}table{border-collapse:collapse;width:100%;
+background:#fff;border-radius:10px;overflow:hidden;box-shadow:0 1px 3px #02224914;font-size:13px}
+th,td{padding:7px 10px;border-bottom:1px solid var(--linha);text-align:left;vertical-align:top}
+th{background:var(--azul);color:#fff;font-weight:600}td.n{text-align:right;white-space:nowrap}
+a{color:var(--azul2)}
 .tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;white-space:nowrap}
-.ok{background:#e3f4e8;color:#156b2e}.at{background:#fff4d6;color:#8a5a00}
-.dv{background:#fde4e1;color:#b42318}.ne{background:#b42318;color:#fff}.pv{background:#e7eefb;color:#1f4f99}
-details{margin-bottom:10px}summary{cursor:pointer;font-weight:600;padding:8px 0}
-.muted{color:#5b6475;font-size:12px}
-table.ponte{box-shadow:none;margin-top:8px}table.ponte td{padding:4px 2px;border-bottom:1px solid #f0f2f5}
+.ok{background:#e4f5d9;color:#256b00}.at{background:#fff4d6;color:#8a5a00}
+.dv{background:#fde4e1;color:#b42318}.ne{background:#b42318;color:#fff}.pv{background:#e6edf8;color:var(--azul2)}
+details{margin-bottom:10px}summary{cursor:pointer;font-weight:600;padding:8px 0;color:var(--azul)}
+.muted{color:var(--suave);font-size:12px}
+table.ponte{box-shadow:none;margin-top:8px}table.ponte th{background:transparent;color:var(--tinta)}
+table.ponte td{padding:4px 2px;border-bottom:1px solid var(--linha)}
 tr.alerta td{color:#b42318;font-weight:600}
+@media(max-width:600px){header,main{padding-left:14px;padding-right:14px}header img{height:40px}}
 """
 
 CLASSE = {OK: "ok", ATRASADO: "at", DIVERGENTE: "dv", NAO_ENC: "ne", PREVISTO: "pv"}
@@ -101,9 +127,9 @@ def gerar_html(res: Resultado, titulo: str = "PayMatch – Conciliação") -> st
         ("Valor em risco", brl(perda), "alerta"),
     ]
     out = [f"<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'><title>{e(titulo)}</title>"
-           f"<meta name='viewport' content='width=device-width,initial-scale=1'><style>{CSS}</style>"
-           f"</head><body><header><h1>{e(titulo)}</h1><p>Vendas de {periodo} · "
-           f"{len(res.creditos)} créditos bancários lidos</p></header><main><div class='cards'>"]
+           f"<meta name='viewport' content='width=device-width,initial-scale=1'>{FONTES}<style>{CSS}</style>"
+           f"</head><body><header>{LOGO_IMG}<div class='t'><h1>{e(titulo)}</h1><p>Vendas de {periodo} · "
+           f"{len(res.creditos)} créditos bancários lidos</p></div></header><main><div class='cards'>"]
     for rot, val, cls in cards:
         out.append(f"<div class='card {cls}'><div class='r'>{e(rot)}</div><div class='v'>{e(val)}</div></div>")
     out.append("</div>")

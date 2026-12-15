@@ -25,21 +25,25 @@ from urllib.parse import parse_qs, quote, urlparse
 from . import motor
 from .config import carregar_config
 from .db import STATUS_EXCECAO, Banco
-from .relatorio import CLASSE, CSS, ORDEM_GRAVIDADE, _fmt_cnpj, gerar_html, secao_taxas_html
+from .relatorio import CLASSE, CSS, FONTES, LOGO_IMG, ORDEM_GRAVIDADE, _fmt_cnpj, gerar_html, secao_taxas_html
 from .servico import importar, reconciliar, taxas_vigentes
 from .util import brl, dinheiro
 
 e = html.escape
 
 CSS_APP = CSS + """
-nav{background:#0f2a49;padding:0 32px;display:flex;gap:4px}nav a{color:#cfd9e6;text-decoration:none;
-padding:10px 14px;font-size:14px}nav a.on,nav a:hover{color:#fff;background:#ffffff1a}
+nav{background:var(--azul);padding:0 32px;display:flex;gap:2px;flex-wrap:wrap}
+nav a{color:#c9d6ea;text-decoration:none;padding:11px 14px;font-size:14px;font-weight:600;
+border-bottom:3px solid transparent}nav a.on{color:#fff;border-bottom-color:var(--verde)}nav a:hover{color:#fff}
 form.inline{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-input,select,button{font:inherit;font-size:13px;padding:5px 8px;border:1px solid #c9ced8;border-radius:6px}
-button{background:#14365d;color:#fff;border-color:#14365d;cursor:pointer}button.sec{background:#fff;color:#14365d}
-.box{background:#fff;border-radius:8px;padding:16px;box-shadow:0 1px 2px #0001;margin-bottom:16px}
-.msg{padding:10px 14px;border-radius:6px;margin-bottom:12px;background:#e7eefb}
-.msg.erro{background:#fde4e1}.filtros{margin-bottom:12px}
+input,select,button{font:inherit;font-size:13px;padding:6px 9px;border:1px solid #c5cedb;border-radius:6px}
+button{background:var(--verde-esc);color:#fff;border-color:var(--verde-esc);cursor:pointer;font-weight:600}
+button:hover{background:#236500}button.sec{background:#fff;color:var(--azul);border-color:#c5cedb}
+.box{background:#fff;border-radius:10px;padding:16px;box-shadow:0 1px 3px #02224914;margin-bottom:16px;
+border:1px solid var(--linha)}
+.msg{padding:10px 14px;border-radius:8px;margin-bottom:12px;background:#e4f5d9;border-left:4px solid var(--verde)}
+.msg.erro{background:#fde4e1;border-left-color:#b42318}.filtros{margin-bottom:12px}
+@media(max-width:600px){nav{padding:0 8px}}
 """
 
 
@@ -85,8 +89,9 @@ class App:
         nav = "".join(f"<a href='{u}' class='{'on' if u == ativo else ''}'>{t}</a>" for u, t in links)
         return (f"<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'>"
                 f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                f"<title>{e(titulo)} · PayMatch</title><style>{CSS_APP}</style></head><body>"
-                f"<header><h1>PayMatch</h1><p>Conciliação de cartões × extrato bancário</p></header>"
+                f"<title>{e(titulo)} · PayMatch</title>{FONTES}<style>{CSS_APP}</style></head><body>"
+                f"<header>{LOGO_IMG}<div class='t'><h1>{e(titulo)}</h1><p>Conciliação de cartões × "
+                f"extrato bancário</p></div></header>"
                 f"<nav>{nav}</nav><main>{corpo}</main></body></html>")
 
     def painel(self, msg: str = "") -> str:
@@ -359,6 +364,64 @@ def _usuarios() -> dict[str, str]:
     return dict(p.split(":", 1) for p in bruto.split(",") if ":" in p)
 
 
+class Resposta:
+    def __init__(self, corpo=b"", tipo="text/html; charset=utf-8", status=200, extra=None, redirecionar=None,
+                 baixar=None):
+        self.corpo = corpo.encode("utf-8") if isinstance(corpo, str) else corpo
+        self.tipo, self.status, self.extra = tipo, status, extra or {}
+        self.redirecionar = redirecionar
+        self.baixar = baixar  # nome do arquivo, quando a resposta é um download
+
+
+def responder(app: App, metodo: str, caminho: str, q: dict, form: dict, arquivos: list, usuario: str,
+              referer: str = "") -> Resposta:
+    """Roteamento sem HTTP: usado pelo servidor local e pela versão que roda no navegador."""
+    if metodo == "GET":
+        rotas = {
+            "/": lambda: app.painel(),
+            "/excecoes": lambda: app.excecoes(q),
+            "/recebimentos": app.recebimentos,
+            "/arquivos": app.arquivos,
+            "/taxas": lambda: app.taxas(q),
+            "/auditoria": app.auditoria,
+            "/relatorio": lambda: gerar_html(app.res),
+        }
+        if caminho in rotas:
+            return Resposta(rotas[caminho]())
+        if caminho == "/exportar/excecoes.csv":
+            return Resposta(app.csv_excecoes(q), "text/csv; charset=utf-8", baixar="excecoes.csv",
+                            extra={"Content-Disposition": "attachment; filename=excecoes.csv"})
+        return Resposta("não encontrado", "text/plain; charset=utf-8", 404)
+    if caminho == "/importar":
+        resultados = [importar(app.banco, nome, conteudo, usuario) for nome, conteudo in arquivos]
+        app.atualizar()
+        sync = app.ultima_sync
+        itens = "".join(f"<li><b>{e(r['arquivo'])}</b>: {e(r['mensagem'])}</li>" for r in resultados)
+        erro = any(r["status"] == "erro" for r in resultados)
+        msg = (f"<div class='msg{' erro' if erro else ''}'><ul>{itens}</ul>Reconciliação: "
+               f"{sync.get('novas', 0)} exceções novas, {sync.get('resolvidas_auto', 0)} resolvidas "
+               f"automaticamente.</div>")
+        r = Resposta(app.painel(msg))
+        r.resultados = resultados
+        return r
+    if caminho.startswith("/excecoes/"):
+        rec = None
+        if form.get("recuperado", "").strip():
+            try:
+                rec = dinheiro(form["recuperado"])
+            except (ValueError, InvalidOperation):
+                rec = None
+        app.banco.mudar_status(int(caminho.rsplit("/", 1)[1]), form.get("status", "aberta"),
+                               form.get("nota", "").strip(), usuario, rec)
+        return Resposta(redirecionar=referer or "/excecoes")
+    if caminho == "/taxas":
+        return Resposta(app.salvar_taxas(form, usuario))
+    if caminho.startswith("/desfazer/"):
+        app.banco.desfazer(int(caminho.rsplit("/", 1)[1]), usuario)
+        return Resposta(redirecionar="/auditoria")
+    return Resposta("não encontrado", "text/plain; charset=utf-8", 404)
+
+
 def criar_handler(app: App):
     usuarios = _usuarios()
 
@@ -386,42 +449,28 @@ def criar_handler(app: App):
             self.send_header("WWW-Authenticate", 'Basic realm="PayMatch"')
             self.end_headers()
 
-        def _enviar(self, corpo, tipo="text/html; charset=utf-8", status=200, extra=None):
-            dados = corpo.encode("utf-8") if isinstance(corpo, str) else corpo
-            self.send_response(status)
-            self.send_header("Content-Type", tipo)
-            self.send_header("Content-Length", str(len(dados)))
+        def _enviar(self, r: Resposta):
+            if r.redirecionar:
+                self.send_response(303)
+                self.send_header("Location", r.redirecionar)
+                self.end_headers()
+                return
+            self.send_response(r.status)
+            self.send_header("Content-Type", r.tipo)
+            self.send_header("Content-Length", str(len(r.corpo)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            for k, v in (extra or {}).items():
+            for k, v in r.extra.items():
                 self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(dados)
-
-        def _redirecionar(self, para: str):
-            self.send_response(303)
-            self.send_header("Location", para)
-            self.end_headers()
+            self.wfile.write(r.corpo)
 
         def do_GET(self):
-            if self._usuario() is None:
+            usuario = self._usuario()
+            if usuario is None:
                 return self._negar()
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}
-            rotas = {
-                "/": lambda: app.painel(),
-                "/excecoes": lambda: app.excecoes(q),
-                "/recebimentos": app.recebimentos,
-                "/arquivos": app.arquivos,
-                "/taxas": lambda: app.taxas(q),
-                "/auditoria": app.auditoria,
-                "/relatorio": lambda: gerar_html(app.res),
-            }
-            if u.path in rotas:
-                return self._enviar(rotas[u.path]())
-            if u.path == "/exportar/excecoes.csv":
-                return self._enviar(app.csv_excecoes(q), "text/csv; charset=utf-8",
-                                    extra={"Content-Disposition": "attachment; filename=excecoes.csv"})
-            self._enviar("não encontrado", "text/plain; charset=utf-8", 404)
+            self._enviar(responder(app, "GET", u.path, q, {}, [], usuario))
 
         def do_POST(self):
             usuario = self._usuario()
@@ -430,37 +479,16 @@ def criar_handler(app: App):
             u = urlparse(self.path)
             tamanho = int(self.headers.get("Content-Length", 0))
             if tamanho > 200 * 1024 * 1024:
-                return self._enviar("arquivo grande demais", "text/plain; charset=utf-8", 413)
+                return self._enviar(Resposta("arquivo grande demais", "text/plain; charset=utf-8", 413))
             corpo = self.rfile.read(tamanho)
-            if u.path == "/importar":
-                resultados = []
-                for nome, conteudo in _arquivos_multipart(self.headers.get("Content-Type", ""), corpo):
-                    resultados.append(importar(app.banco, nome, conteudo, usuario))
-                app.atualizar()
-                sync = app.ultima_sync
-                itens = "".join(f"<li><b>{e(r['arquivo'])}</b>: {e(r['mensagem'])}</li>" for r in resultados)
-                erro = any(r["status"] == "erro" for r in resultados)
-                msg = (f"<div class='msg{' erro' if erro else ''}'><ul>{itens}</ul>Reconciliação: "
-                       f"{sync.get('novas', 0)} exceções novas, {sync.get('resolvidas_auto', 0)} resolvidas "
-                       f"automaticamente.</div>")
-                return self._enviar(app.painel(msg))
-            form = {k: v[0] for k, v in parse_qs(corpo.decode("utf-8"), keep_blank_values=True).items()}
-            if u.path.startswith("/excecoes/"):
-                rec = None
-                if form.get("recuperado", "").strip():
-                    try:
-                        rec = dinheiro(form["recuperado"])
-                    except (ValueError, InvalidOperation):
-                        rec = None
-                app.banco.mudar_status(int(u.path.rsplit("/", 1)[1]), form.get("status", "aberta"),
-                                       form.get("nota", "").strip(), usuario, rec)
-                return self._redirecionar(self.headers.get("Referer") or "/excecoes")
-            if u.path == "/taxas":
-                return self._enviar(app.salvar_taxas(form, usuario))
-            if u.path.startswith("/desfazer/"):
-                app.banco.desfazer(int(u.path.rsplit("/", 1)[1]), usuario)
-                return self._redirecionar("/auditoria")
-            self._enviar("não encontrado", "text/plain; charset=utf-8", 404)
+            tipo = self.headers.get("Content-Type", "")
+            arquivos, form = [], {}
+            if tipo.startswith("multipart/"):
+                arquivos = list(_arquivos_multipart(tipo, corpo))
+            else:
+                form = {k: v[0] for k, v in parse_qs(corpo.decode("utf-8"), keep_blank_values=True).items()}
+            self._enviar(responder(app, "POST", u.path, {}, form, arquivos, usuario,
+                                   self.headers.get("Referer") or ""))
 
     return Handler
 

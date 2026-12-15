@@ -114,16 +114,18 @@ class Banco:
         return self.con.execute("SELECT * FROM arquivos WHERE sha256=?", (h,)).fetchone()
 
     def registrar_arquivo(self, nome: str, tipo: str, conteudo: bytes, registros: list,
-                          usuario: str = "") -> tuple[int, int]:
-        """Grava arquivo + registros. Devolve (lidos, novos). Idempotente."""
-        if self.ja_importado(conteudo):
+                          usuario: str = "", sha: str | None = None, quando: str | None = None,
+                          auditar: bool = True) -> tuple[int, int]:
+        """Grava arquivo + registros. Devolve (lidos, novos). Idempotente.
+        Na versão do navegador o arquivo original fica guardado fora (conteudo vazio + sha)."""
+        sha = sha or hashlib.sha256(conteudo).hexdigest()
+        if self.con.execute("SELECT 1 FROM arquivos WHERE sha256=?", (sha,)).fetchone():
             return len(registros), 0
         with self.con:
             cur = self.con.execute(
                 "INSERT INTO arquivos(nome,tipo,sha256,importado_em,usuario,linhas,conteudo) "
                 "VALUES(?,?,?,?,?,?,?)",
-                (nome, tipo, hashlib.sha256(conteudo).hexdigest(), _agora(), usuario,
-                 len(registros), conteudo))
+                (nome, tipo, sha, quando or _agora(), usuario, len(registros), conteudo))
             arq = cur.lastrowid
             novos = 0
             vistos: Counter = Counter()
@@ -171,7 +173,8 @@ class Banco:
                          _cent(r.tarifa)))
                 novos += cur.rowcount
             self.con.execute("UPDATE arquivos SET novos=? WHERE id=?", (novos, arq))
-            self.auditar(usuario, "importar", nome, "", f"{tipo}: {len(registros)} lidos, {novos} novos")
+            if auditar:
+                self.auditar(usuario, "importar", nome, "", f"{tipo}: {len(registros)} lidos, {novos} novos")
         return len(registros), novos
 
     def arquivos(self):
