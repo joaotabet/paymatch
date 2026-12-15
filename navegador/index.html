@@ -229,9 +229,21 @@ async function iniciar() {
   etapa("Carregando o banco de dados…", 30);
   await py.loadPackage("sqlite3");
   etapa("Carregando o PayMatch…", 40);
-  const zip = await (await fetch("paymatch.zip")).arrayBuffer();
-  py.unpackArchive(zip, "zip", {extractDir: "/pm"});
-  py.runPython("import sys; sys.path.insert(0, '/pm')");
+  const pacote = await (await fetch("paymatch.json")).json();
+  py.globals.set("_pacote", py.toPy(pacote));
+  py.runPython(`
+import base64, sys
+from pathlib import Path
+for _c, _t in _pacote.items():
+    _p = Path("/pm") / _c
+    _p.parent.mkdir(parents=True, exist_ok=True)
+    if _t.startswith("b64:"):
+        _p.write_bytes(base64.b64decode(_t[4:]))
+    else:
+        _p.write_text(_t, encoding="utf-8")
+del _pacote
+sys.path.insert(0, "/pm")
+`);
   ses = py.pyimport("paymatch.navegador").Sessao();
 
   etapa("Conectando ao armazenamento…", 48);
