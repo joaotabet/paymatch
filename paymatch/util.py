@@ -148,6 +148,7 @@ def normalizar_bandeira(texto: str) -> str:
         "amex": ["amex", "american"],
         "hipercard": ["hiper"],
         "cabal": ["cabal"],
+        "diners": ["diners"],
         "pix": ["pix"],
     }.items():
         if any(k in t for k in chaves):
