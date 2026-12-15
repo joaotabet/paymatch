@@ -30,6 +30,7 @@ body{margin:0;background:#f4f7fb;color:#13203a;font:15px/1.5 Inter,system-ui,san
 <img alt="PayMatch" src="__LOGO__">
 <p id="etapa">Abrindo a plataforma…</p>
 <div class="barra"><i id="prog"></i></div>
+<p id="dica" style="font-size:13px;margin-top:10px"></p>
 <div id="erro"></div>
 </div></div>
 <div id="aviso"></div>
@@ -53,6 +54,7 @@ onmessage = async (ev) => {
   try {
     let r;
     if (m === "__init") {
+      avisar("Baixando o motor de conciliação…", 12);
       py = await loadPyodide({indexURL: "${PYO}"});
       avisar("Carregando o banco de dados…", 30);
       await py.loadPackage("sqlite3");
@@ -114,11 +116,22 @@ let atual = {caminho: "/", q: {}};
 let persiste = false;
 
 const t0 = Date.now();
-const etapa = (t, pct) => { const el = $("etapa"); if (!el) return; el.textContent = t + "  (" + Math.round((Date.now() - t0) / 1000) + " s)"; if (pct != null) $("prog").style.width = pct + "%"; };
+let etapaTexto = "Abrindo a plataforma…", etapaDesde = Date.now();
+function pintarEtapa() {
+  const el = $("etapa"); if (!el) return;
+  const seg = Math.round((Date.now() - t0) / 1000), naEtapa = (Date.now() - etapaDesde) / 1000;
+  el.textContent = etapaTexto + "  (" + seg + " s)";
+  const dica = $("dica");
+  if (dica) dica.textContent = naEtapa > 20 && /motor/.test(etapaTexto)
+    ? "Na primeira vez o navegador baixa o motor (cerca de 15 MB). Depois fica guardado e abre bem mais rápido." : "";
+}
+const relogio = setInterval(pintarEtapa, 1000);
+const etapa = (t, pct) => { etapaTexto = t; etapaDesde = Date.now(); pintarEtapa(); if (pct != null) $("prog").style.width = pct + "%"; };
 const ocupado = (t) => { $("ocupadoMsg").textContent = t || "Processando…"; $("ocupado").style.display = t === false ? "none" : "grid"; };
 const aviso = (t) => { const a = $("aviso"); a.textContent = t || ""; a.style.display = t ? "block" : "none"; };
 function falha(e) {
   console.error(e);
+  clearInterval(relogio);
   const el = $("erro"); el.style.display = "block";
   el.textContent = "Não consegui abrir a plataforma: " + (e && e.message ? e.message : e);
 }
@@ -351,6 +364,7 @@ async function iniciar() {
     try { await db.doc("config/principal").set({toml: await ses.config_atual()}); } catch (e) {}
   }
   etapa("Pronto", 100);
+  clearInterval(relogio);
   $("carga").remove();
   $("app").hidden = false;
   await ir("GET", n ? "/" : (lido.config ? "/" : "/cadastro"));
