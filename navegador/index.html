@@ -161,15 +161,21 @@ async function salvarMudancas() {
 function mostrar(html) {
   $("app").innerHTML = html;
   const b = $("baixarRel");
-  if (b) { if (downloads) b.addEventListener("click", () => baixar("paymatch-relatorio.html", relatorioAvulso())); else b.remove(); }
+  if (b) {
+    const mes = (atual.caminho.match(/^\/meses\/(\d{4}-\d{2})/) || [])[1];
+    if (downloads) b.addEventListener("click", () => mes ? baixar(`paymatch-${mes}.html`, avulso("Conciliação de " + mes, app.relatorio(app.resMes(mes), "Vendas pagas no mês")))
+      : baixar("paymatch-relatorio.html", relatorioAvulso()));
+    else b.remove();
+  }
   if (!downloads) $("app").querySelectorAll("a[href^='/exportar/']").forEach(a => a.remove());
   window.scrollTo(0, 0);
 }
-function relatorioAvulso() {
+function avulso(titulo, corpo) {
   return "<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
-    "<title>PayMatch – Relatório de conciliação</title><style>" + $("pmcss").textContent + "</style></head><body>" +
-    app.pagina("Relatório de conciliação", app.relatorio(), "").replace(/<nav>.*?<\/nav>/s, "") + "</body></html>";
+    "<title>PayMatch – " + titulo + "</title><style>" + $("pmcss").textContent + "</style></head><body>" +
+    app.pagina(titulo, corpo, "").replace(/<nav>.*?<\/nav>/s, "") + "</body></html>";
 }
+const relatorioAvulso = () => avulso("Relatório de conciliação", app.relatorio());
 async function baixar(nome, dados) {
   try { await downloads.save({filename: nome, data: dados}); }
   catch (e) { if (e.code !== "declined") aviso("Não foi possível baixar o arquivo (" + (e.code || e.message) + ")."); }
@@ -179,6 +185,8 @@ async function ir(metodo, caminho, q = {}, form = {}) {
   await respiro();
   try {
     const referer = atual.caminho + (Object.keys(atual.q).length ? "?" + new URLSearchParams(atual.q) : "");
+    const especial = await rotaMes(metodo, caminho);
+    if (especial) { atual = {caminho, q}; mostrar(especial); return; }
     const r = app.responder(metodo, caminho, q, form, usuario, referer);
     if (metodo === "POST") await salvarMudancas();
     if (r.redirecionar) { const u = new URL(r.redirecionar, "https://x"); return ir("GET", u.pathname, Object.fromEntries(u.searchParams)); }
@@ -187,6 +195,40 @@ async function ir(metodo, caminho, q = {}, form = {}) {
     mostrar(r.corpo);
   } catch (e) { console.error(e); aviso("Erro: " + e.message); }
   finally { ocupado(false); }
+}
+
+// fechamento do mês: a cópia do relatório fica como anexo; o resumo fica no banco de documentos
+const guardados = new Map();
+async function rotaMes(metodo, caminho) {
+  let m = caminho.match(/^\/meses\/(\d{4}-\d{2})\/fechar$/);
+  if (m && metodo === "POST") {
+    const mes = m[1];
+    if (!persiste || !assets) return app.mesPagina(mes, "<div class='msg erro'>Não dá para guardar o fechamento aqui: o armazenamento não está disponível para o seu acesso.</div>");
+    try {
+      const html = app.relatorio(app.resMes(mes), "Vendas pagas no mês");
+      const a = await assets.upload(new Blob([html], {type: "text/html"}));
+      const doc = app.fechar(mes, usuario, a.id);
+      await db.doc("fechamentos/" + mes).set(doc);
+      guardados.set(a.id, html);
+      await salvarMudancas();
+      return app.mesPagina(mes, `<div class='msg'>Mês fechado. A cópia do relatório de ${mes.slice(5)}/${mes.slice(0, 4)} ficou guardada e pode ser consultada em Meses.</div>`);
+    } catch (e) {
+      console.error(e);
+      return app.mesPagina(mes, `<div class='msg erro'>Não consegui guardar o fechamento (${e.code || e.message}).</div>`);
+    }
+  }
+  m = caminho.match(/^\/meses\/(\d{4}-\d{2})\/guardado$/);
+  if (m && metodo === "GET") {
+    const f = app.fechamentos.get(m[1]);
+    if (!f) return app.guardadoPagina(m[1], "");
+    let html = guardados.get(f.relatorio);
+    if (html == null) {
+      try { html = await (await comPrazo(fetch("/_blob/" + f.relatorio), 60000, "baixar o relatório guardado")).text(); guardados.set(f.relatorio, html); }
+      catch (e) { html = `<div class='msg erro'>Não consegui abrir a cópia guardada (${e.message}).</div>`; }
+    }
+    return app.guardadoPagina(m[1], html);
+  }
+  return null;
 }
 
 async function guardarArquivo(bytes, nome, r, sha) {
@@ -262,15 +304,16 @@ $("app").addEventListener("change", ev => { const f = ev.target.closest("form[da
 // ---------------- início ----------------
 async function lerEstado() {
   const est = {taxas: null, excecoes: [], auditoria: []};
-  const [cfg, tx, ex, au, ar] = await comPrazo(Promise.all([
+  const [cfg, tx, ex, au, ar, fe] = await comPrazo(Promise.all([
     db.doc("config/principal").get(), db.doc("estado/taxas").get(),
-    db.collection("excecoes").get(), db.collection("auditoria").get(), db.collection("arquivos").get()]), 30000, "ler os dados salvos");
+    db.collection("excecoes").get(), db.collection("auditoria").get(), db.collection("arquivos").get(), db.collection("fechamentos").get()]), 30000, "ler os dados salvos");
   const config = cfg.exists ? (cfg.data().json || null) : null;
   if (tx.exists) est.taxas = tx.data().linhas || null;
   est.excecoes = ex.docs.map(d => d.data()).filter(x => x && x.chave);
   for (const d of au.docs) est.auditoria.push(...(d.data().linhas || []));
   const arquivos = ar.docs.map(d => Object.assign({doc: d.id}, d.data())).sort((a, b) => String(a.quando).localeCompare(String(b.quando)));
-  return {est, config, arquivos};
+  const fechamentos = fe.docs.map(d => d.data()).filter(x => x && x.mes);
+  return {est, config, arquivos, fechamentos};
 }
 async function iniciar() {
   etapa("Conectando ao armazenamento…", 15);
@@ -286,6 +329,7 @@ async function iniciar() {
 
   app = new PMPlataforma.App(lido.config || {});
   app.banco.restaurar(lido.est);
+  for (const f of lido.fechamentos || []) app.fechamentos.set(f.mes, f);
   const n = lido.arquivos.length;
   let k = 0;
   for (const a of lido.arquivos) {

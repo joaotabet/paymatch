@@ -21,6 +21,8 @@ const LINHAS = [["deb", "Débito", "debito", [1, 1], 1, "uteis"], ["cav", "Créd
   ["c25", "Crédito 2 a 5x", "credito", [2, 5], 30, "corridos"], ["c612", "Crédito 6 a 12x", "credito", [6, 12], 30, "corridos"],
   ["cpp", "Crédito pré-pago", "credito_prepago", [1, 1], 2, "uteis"], ["pix", "Pix", "pix", [1, 1], 0, "uteis"]];
 const NOME_PRODUTO = {debito: "Débito", credito: "Crédito", credito_prepago: "Crédito pré-pago", pix: "Pix", voucher: "Voucher"};
+const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const nomeMes = (m) => { const [a, b] = String(m).split("-"); const n = MESES[+b - 1]; return n ? n[0].toUpperCase() + n.slice(1) + "/" + a : m; };
 const fmtCnpj = (c) => c && c.length === 14 ? `${c.slice(0, 2)}.${c.slice(2, 5)}.${c.slice(5, 8)}/${c.slice(8, 12)}-${c.slice(12)}` : (c || "—");
 const titulo = (s) => String(s).replace(/\w\S*/g, w => w[0].toUpperCase() + w.slice(1).toLowerCase());
 const milhar = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
@@ -244,7 +246,7 @@ class App {
     this.banco = new Banco();
     this.configJSON = configJSON || {};
     this.cfg = new Config(this.configJSON);
-    this.res = null; this.ultimaSync = {};
+    this.res = null; this.ultimaSync = {}; this.fechamentos = new Map();
   }
   atualizar() {
     if (!this.banco.temTaxas() && this.cfg.taxas.length) this.banco.importarTaxas(this.cfg.taxas);
@@ -255,7 +257,7 @@ class App {
     this.ultimaSync = this.banco.sincronizar(this.res.ocorrencias);
   }
   pagina(tit, corpo, ativo) {
-    const links = [["/", "Painel"], ["/excecoes", "Exceções"], ["/recebimentos", "Recebimentos"], ["/arquivos", "Arquivos"], ["/taxas", "Taxas"],
+    const links = [["/", "Painel"], ["/meses", "Meses"], ["/excecoes", "Exceções"], ["/recebimentos", "Recebimentos"], ["/arquivos", "Arquivos"], ["/taxas", "Taxas"],
       ["/cadastro", "Empresas"], ["/auditoria", "Auditoria"], ["/relatorio", "Relatório"]];
     const nav = links.map(([u, t]) => `<a href='${u}' class='${u === ativo ? "on" : ""}'>${t}</a>`).join("");
     return `<header><img src='${raiz.PM_LOGO || ""}' alt='PayMatch'><div class='t'><h1>${esc(tit)}</h1><p>Conciliação de cartões × extrato bancário</p></div></header>` +
@@ -439,14 +441,85 @@ class App {
     out.push("</table>");
     return this.pagina("Auditoria", out.join(""), "/auditoria");
   }
-  relatorio() {
-    const res = this.res, s = PM.resumo(res);
+  // ---- histórico mês a mês (mês = mês em que o dinheiro deveria cair na conta)
+  resMes(mes) {
+    const r = this.res, no = (d) => !!d && String(d).slice(0, 7) === mes;
+    const base = r.base.filter(([, dp]) => no(dp));
+    return Object.assign({}, r, {mes, base, vendas: base.map(([v]) => v), recebimentos: r.recebimentos.filter(x => no(x.data_prevista)),
+      creditos: r.creditos.filter(c => no(c.data)), ocorrencias: r.ocorrencias.filter(o => no(o.data))});
+  }
+  listaMeses() {
+    const ms = new Set();
+    for (const [, dp] of this.res.base) if (dp) ms.add(String(dp).slice(0, 7));
+    for (const r of this.res.recebimentos) ms.add(String(r.data_prevista).slice(0, 7));
+    for (const m of this.fechamentos.keys()) ms.add(m);
+    return [...ms].sort().reverse();
+  }
+  numerosMes(mes) {
+    const rm = this.resMes(mes), s = PM.resumo(rm);
+    const rs = rm.recebimentos, n = (st) => rs.filter(x => st.includes(x.status)).length;
+    const pend = n([S.PREVISTO]), div = n([S.DIVERGENTE, S.NAO_ENC]);
+    const exc = this.banco.excecoes.filter(x => String(x.data || "").slice(0, 7) === mes && ["aberta", "contestacao"].includes(x.status));
+    const situacao = !rs.length && !rm.vendas.length ? "Sem dados" : pend && div ? "Com divergências · faltam extratos" : pend ? "Faltam extratos"
+      : div ? "Com divergências" : exc.length ? "Conciliado · com pontos de atenção" : "Conciliado";
+    const venc = rs.filter(x => x.status !== S.PREVISTO), esperado = soma(venc, x => x.esperado), depositado = soma(venc, x => x.depositado);
+    return {mes, rm, s, pend, div, situacao, vendas: s.vendas, bruto: s.bruto, taxas: s.taxas, esperado, depositado,
+      diferenca: depositado - esperado, aReceber: soma(rs.filter(x => x.status === S.PREVISTO), x => x.esperado), excecoes: exc.length, impacto: soma(exc, x => x.impacto * CENT)};
+  }
+  meses(msg = "") {
+    const ms = this.listaMeses();
+    const out = [msg, "<div class='box'><b>Histórico mês a mês</b><p class='muted'>Cada mês reúne os pagamentos que deveriam cair na conta naquele mês. " +
+      "Envie os arquivos sempre que quiser: os meses se atualizam sozinhos. Quando um mês estiver certo, use <b>Fechar mês</b> para guardar uma cópia do relatório como estava naquele dia.</p></div>"];
+    if (!ms.length) out.push("<p class='muted'>Ainda não há dados. Envie os relatórios e extratos pelo Painel.</p>");
+    else {
+      out.push("<div style='overflow-x:auto'><table><tr><th>Mês</th><th>Vendas pagas</th><th>Bruto</th><th>Taxas</th><th>Taxa efetiva</th><th>Esperado</th><th>Depositado</th><th>Diferença</th><th>Sem extrato ainda</th><th>Exceções</th><th>Situação</th><th>Fechamento</th></tr>");
+      for (const m of ms) {
+        const x = this.numerosMes(m), f = this.fechamentos.get(m);
+        const cls = x.situacao.startsWith("Conciliado") ? (x.excecoes ? "at" : "ok") : x.situacao === "Faltam extratos" ? "pv" : "dv";
+        out.push(`<tr><td><a href='/meses/${m}'>${esc(nomeMes(m))}</a></td><td class='n'>${milhar(x.vendas)}</td><td class='n'>${brl(x.bruto)}</td><td class='n'>${brl(x.taxas)}</td>` +
+          `<td class='n'>${pct(x.taxas, x.bruto)}</td><td class='n'>${brl(x.esperado)}</td><td class='n'>${brl(x.depositado)}</td><td class='n'>${brl(x.diferenca)}</td>` +
+          `<td class='n'>${x.aReceber ? brl(x.aReceber) : "—"}</td><td class='n'>${x.excecoes ? `${x.excecoes} (${brl(x.impacto)})` : "—"}</td><td><span class='tag ${cls}'>${esc(x.situacao)}</span></td>` +
+          `<td>${f ? `<a href='/meses/${m}/guardado'>fechado em ${fmtData(String(f.quando).slice(0, 10))}</a>` : "<span class='muted'>aberto</span>"}</td></tr>`);
+      }
+      out.push("</table></div><p class='muted'>Esperado e depositado consideram os pagamentos cobertos pelos extratos enviados. “Sem extrato ainda” é o que a adquirente programou para o mês, mas ainda não há extrato bancário que cubra a data. Taxa efetiva = taxas ÷ bruto.</p>");
+    }
+    return this.pagina("Meses conciliados", out.join(""), "/meses");
+  }
+  mesPagina(mes, msg = "") {
+    if (!/^\d{4}-\d{2}$/.test(mes)) return this.pagina("Não encontrado", "<p>Mês inválido.</p>", "/meses");
+    const x = this.numerosMes(mes), f = this.fechamentos.get(mes);
+    const topo = [msg, `<p><a href='/meses'>← todos os meses</a></p><div class='box'><b>${esc(nomeMes(mes))}</b> · <span class='muted'>${esc(x.situacao)}</span>`];
+    if (f) topo.push(`<p class='muted'>Mês fechado em ${fmtData(String(f.quando).slice(0, 10))} por ${esc(f.usuario || "—")}: depositado ${brl(dinheiro(f.depositado))}, diferença ${brl(dinheiro(f.diferenca))}. <a href='/meses/${mes}/guardado'>Ver o relatório guardado</a>.</p>`);
+    if (x.pend) topo.push(`<p class='muted'>Ainda há ${x.pend} pagamento(s) previstos neste mês sem extrato que cubra a data. Envie os extratos para concluir.</p>`);
+    topo.push(`<div style='display:flex;gap:10px;flex-wrap:wrap;align-items:center'><form method='post' action='/meses/${mes}/fechar' style='margin:0'><button>${f ? "Fechar de novo (substitui a cópia guardada)" : "Fechar mês e guardar o relatório"}</button></form> ` +
+      "<button type='button' id='baixarRel'>Baixar relatório do mês (HTML)</button></div></div>");
+    return this.pagina("Conciliação de " + nomeMes(mes), topo.join("") + this.relatorio(x.rm, "Vendas pagas no mês"), "/meses");
+  }
+  fechar(mes, usuario, assetId) {
+    const x = this.numerosMes(mes), antes = this.fechamentos.get(mes);
+    const doc = {mes, quando: this.banco.agora(), usuario: usuario || "", relatorio: assetId, situacao: x.situacao, vendas: x.vendas,
+      bruto: decStr(x.bruto), taxas: decStr(x.taxas), esperado: decStr(x.esperado), depositado: decStr(x.depositado), diferenca: decStr(x.diferenca),
+      excecoes: x.excecoes, impacto: decStr(x.impacto)};
+    this.fechamentos.set(mes, doc);
+    this.banco.auditar(usuario, "fechar_mes", mes, antes ? "fechado em " + fmtData(String(antes.quando).slice(0, 10)) : "aberto",
+      `depositado ${brl(x.depositado)} · diferença ${brl(x.diferenca)}`);
+    return doc;
+  }
+  guardadoPagina(mes, html) {
+    const f = this.fechamentos.get(mes);
+    if (!f) return this.pagina("Não encontrado", "<p>Este mês ainda não foi fechado.</p>", "/meses");
+    return this.pagina("Fechamento de " + nomeMes(mes), `<p><a href='/meses/${mes}'>← ver ${esc(nomeMes(mes))} com os dados de hoje</a></p>` +
+      `<div class='msg'>Cópia guardada em ${fmtData(String(f.quando).slice(0, 10))} ${esc(String(f.quando).slice(11, 16))} por ${esc(f.usuario || "—")}. ` +
+      "Ela não muda, mesmo que depois cheguem arquivos novos ou as taxas sejam alteradas.</div>" + html, "/meses");
+  }
+  relatorio(res = this.res, rotuloVendas = "Vendas importadas") {
+    const s = PM.resumo(res);
     const datas = res.vendas.map(v => v.data_venda);
     const periodo = datas.length ? `${fmtData(minD(datas))} a ${fmtData(maxD(datas))}` : "sem vendas";
     const perda = soma(res.ocorrencias.filter(o => [T.TAXA_ACIMA, T.DEPOSITO_MENOR, T.NAO_ENCONTRADO].includes(o.tipo)), o => o.diferenca);
-    const cards = [["Vendas importadas", milhar(s.vendas), ""], ["Valor bruto", brl(s.bruto), ""], ["Taxas cobradas", brl(s.taxas), ""],
+    const cards = [[rotuloVendas, milhar(s.vendas), ""], ["Valor bruto", brl(s.bruto), ""], ["Taxas cobradas", brl(s.taxas), ""],
       ["Líquido esperado (vencido)", brl(s.esperado_vencido), ""], ["Depositado no banco", brl(s.depositado), ""], ["A receber (futuro)", brl(s.a_receber), ""], ["Valor em risco", brl(perda), "alerta"]];
-    const out = [`<p class='muted'>Vendas de ${periodo} · ${res.creditos.length} créditos bancários lidos</p><div class='cards'>`,
+    const out = [`<p class='muted'>Vendas de ${periodo} · ${res.creditos.length} créditos bancários ${res.mes ? "no mês" : "lidos"}</p><div class='cards'>`,
       ...cards.map(([a, b, c]) => `<div class='card ${c}'><div class='r'>${esc(a)}</div><div class='v'>${esc(b)}</div></div>`), "</div>", secaoTaxas(res)];
     out.push("<h2>Ocorrências por tipo</h2><table><tr><th>Tipo</th><th>Qtd</th><th>Impacto</th></tr>");
     const tipos = Object.keys(s.por_tipo).sort((a, b) => ordemTipo(a) - ordemTipo(b));
@@ -495,6 +568,9 @@ class App {
       const rotas = {"/": () => this.painel(), "/excecoes": () => this.excecoes(q), "/recebimentos": () => this.recebimentos(), "/arquivos": () => this.arquivos(),
         "/taxas": () => this.taxas(q), "/cadastro": () => this.cadastro(), "/auditoria": () => this.auditoria(), "/relatorio": () => this.relatorioPagina()};
       if (rotas[caminho]) return {corpo: rotas[caminho]()};
+      if (caminho === "/meses") return {corpo: this.meses()};
+      const m = caminho.match(/^\/meses\/(\d{4}-\d{2})$/);
+      if (m) return {corpo: this.mesPagina(m[1])};
       if (caminho === "/exportar/excecoes.csv") return {baixar: "excecoes.csv", corpo: this.csvExcecoes(q)};
       return {corpo: this.pagina("Não encontrado", "<p>Página não encontrada.</p>", "")};
     }
