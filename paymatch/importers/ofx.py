@@ -39,7 +39,7 @@ def importar_ofx(caminho: str | Path, banco: str | None = None) -> list[CreditoB
             descricao=descricao,
             fitid=_tag(bloco, "FITID"),
             adquirente=identificar_adquirente(descricao),
-            bandeira=pistas(descricao)[0], produto=pistas(descricao)[1],
+            **_pistas_se_adquirente(descricao),
             origem=f"{caminho.name}:#{n}",
         ))
     return creditos
@@ -88,3 +88,10 @@ def pistas(descricao: str) -> tuple[str, str]:
     elif re.search(r" cd\d| credito ", t):
         produto = "credito"
     return bandeira, produto
+
+
+def _pistas_se_adquirente(descricao: str) -> dict:
+    if not identificar_adquirente(descricao):
+        return {"bandeira": "", "produto": ""}
+    b, prod = pistas(descricao)
+    return {"bandeira": b, "produto": prod}

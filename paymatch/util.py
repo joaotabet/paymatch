@@ -130,8 +130,10 @@ def normalizar_produto(texto: str, parcelas: int = 1) -> str:
         return "debito"
     if "voucher" in t or "alimentacao" in t or "refeicao" in t or "beneficio" in t:
         return "voucher"
+    if "cred" in t and ("pre pago" in t or "prepago" in t):
+        return "credito_prepago"  # a Stone paga em ~D+2, não em D+30
     if "cred" in t or "parcel" in t or "vista" in t:
-        return "credito"  # inclui "Crédito Pré-pago", liquidado junto com o crédito
+        return "credito"
     if "pre pago" in t or "prepago" in t:
         return "debito"
     return "outro"

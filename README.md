@@ -91,9 +91,19 @@ lote identificado (modelo de *payout*):
    confere a tarifa. Sem o relatório de vendas do período, confere a tarifa de
    cada Pix contra a taxa contratada.
 
-Arquivos reais validados (out/nov 2026): relatório de vendas da Stone (CSV),
-comprovante de pagamento (o ".xls" do portal, que é um CSV), extrato da conta
-Stone (PDF) e extratos do Itaú e do Bradesco (PDF).
+Com a **agenda de recebimentos** da Stone (relatório "recebimentos", uma linha
+por transação com a data real de pagamento e os cancelamentos descontados), a
+etapa 1 deixa de depender do prazo contratado: cada repasse é a soma exata das
+transações daquela data, e toda venda aprovada que deveria cair no período e não
+está na agenda é apontada.
+
+Arquivos reais validados (out/nov 2026): relatório de vendas e de recebimentos da
+Stone (CSV), comprovante de pagamento (o ".xls" do portal, que é um CSV),
+extrato da conta Stone (PDF) e extratos do Itaú e do Bradesco (PDF).
+
+Observado nos dados reais: crédito pré-pago é pago em ~D+2 úteis (não D+30);
+cancelamentos e transações com falha são pagos e descontados no repasse
+seguinte. Use `produto = "credito_prepago"` no cadastro de taxas.
 
 ## Layouts suportados
 

@@ -126,6 +126,20 @@ def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config,
     ocorrencias: list[Ocorrencia] = []
     nomes = {e.cnpj: e.nome for e in cfg.empresas}
 
+    # agenda de recebimentos (Stone): dá a data real de pagamento de cada venda
+    recebiveis = [v for v in vendas if v.fonte == "recebivel"]
+    vendas = [v for v in vendas if v.fonte != "recebivel"]
+    por_id = {(r.adquirente, r.id_transacao, r.parcela): r for r in recebiveis if r.bruto > 0 and r.id_transacao}
+    casados: set[int] = set()
+    for v in vendas:
+        r = por_id.get((v.adquirente, v.id_transacao, v.parcela))
+        if r is not None:
+            casados.add(id(r))
+            if v.data_prevista is None:
+                v.data_prevista = r.data_prevista
+    todas = vendas
+    vendas = vendas + [r for r in recebiveis if id(r) not in casados]
+
     # ---------- Etapa 1: auditoria de taxa, líquido e prazo ----------
     sem_cadastro: set[tuple[str, str]] = set()
     sem_taxa: dict[tuple, list[Venda]] = defaultdict(list)
@@ -198,6 +212,15 @@ def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config,
             f"{len(lista)} venda(s) {produto} {bandeira} em {parcelas}x sem taxa contratada "
             f"cadastrada; taxa e prazo não foram auditados."))
 
+    for r in recebiveis:
+        if id(r) in casados:
+            emp = cfg.empresa_do_estabelecimento(r.adquirente, r.estabelecimento) or \
+                next((e for e in cfg.empresas if r.cnpj and e.cnpj == r.cnpj), None)
+            r.cnpj = emp.cnpj if emp else r.cnpj
+            datas_pagamento[id(r)] = r.data_prevista or r.data_venda
+    com_agenda = {(r.adquirente, r.cnpj) for r in recebiveis}
+    _vendas_sem_agenda(todas, recebiveis, com_agenda, datas_pagamento, ocorrencias)
+
     # ---------- Etapa 2: recebimentos × extrato ----------
     for c in creditos:
         emp = cfg.empresa_da_conta(c.conta)
@@ -212,7 +235,9 @@ def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config,
     # 2a. Pix: cada venda cai sozinha na conta da adquirente, pelo valor bruto, com tarifa à parte
     pix = [v for v in vendas if v.produto == "pix" and v.bruto > 0]
     _conciliar_pix(pix, creditos, cfg, cobertura, ocorrencias)
-    cartoes = [v for v in vendas if v.produto != "pix"]
+    # para repasses de cartão, a agenda de recebimentos (quando existe) substitui as vendas
+    cartoes = [v for v in vendas + [r for r in recebiveis if id(r) in casados]
+               if v.produto != "pix" and ((v.adquirente, v.cnpj) not in com_agenda) == (v.fonte != "recebivel")]
 
     recebimentos: list[Recebimento] = []
     com_pagamentos = {(p.adquirente, p.cnpj) for p in pagamentos}
@@ -220,7 +245,7 @@ def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config,
     # 2b. Com o arquivo de pagamentos da adquirente: vendas → repasses → banco
     if pagamentos:
         _vendas_x_pagamentos([v for v in cartoes if (v.adquirente, v.cnpj) in com_pagamentos],
-                             pagamentos, datas_pagamento, cfg, ocorrencias)
+                             pagamentos, datas_pagamento, cfg, ocorrencias, com_agenda)
         recebimentos += _pagamentos_x_banco(pagamentos, creditos, cfg, cobertura, ocorrencias)
 
     # 2c. Sem arquivo de pagamentos: total do dia por adquirente e CNPJ → banco
@@ -446,10 +471,35 @@ def _conciliar_pix(pix: list[Venda], creditos, cfg: Config, cobertura, ocorrenci
 
 
 def _produto_repasse(produto: str) -> str:
-    return "debito" if produto == "debito" else "credito"
+    return "debito" if produto == "debito" else "credito"  # crédito pré-pago entra no repasse de crédito
 
 
-def _vendas_x_pagamentos(vendas: list[Venda], pagamentos, datas_pagamento, cfg: Config, ocorrencias):
+def _vendas_sem_agenda(vendas, recebiveis, com_agenda, datas_pagamento, ocorrencias):
+    """Venda aprovada que deveria ser paga dentro do período da agenda e não aparece nela."""
+    if not recebiveis:
+        return
+    ids = {(r.adquirente, r.id_transacao) for r in recebiveis}
+    faixa: dict[tuple, tuple[date, date]] = {}
+    for r in recebiveis:
+        k = (r.adquirente, r.cnpj)
+        d = r.data_prevista or r.data_venda
+        a, b = faixa.get(k, (d, d))
+        faixa[k] = (min(a, d), max(b, d))
+    for v in vendas:
+        k = (v.adquirente, v.cnpj)
+        if k not in com_agenda or v.produto == "pix" or v.bruto <= 0 or not v.id_transacao:
+            continue
+        ini, fim = faixa[k]
+        d = datas_pagamento.get(id(v))
+        if d and ini <= d <= fim and (v.adquirente, v.id_transacao) not in ids:
+            ocorrencias.append(Ocorrencia(
+                REPASSE_FALTANDO, v.adquirente, v.cnpj, d,
+                f"Venda {v.produto} {v.bandeira} de {brl(v.bruto)} em {v.data_venda:%d/%m/%Y} deveria ser paga "
+                f"em {d:%d/%m/%Y} e não aparece na agenda de recebimentos.", v.liquido, _ref(v)))
+
+
+def _vendas_x_pagamentos(vendas: list[Venda], pagamentos, datas_pagamento, cfg: Config, ocorrencias,
+                         com_agenda=frozenset()):
     """Confere se cada repasse da adquirente bate com a soma das vendas que deveriam compô-lo."""
     from datetime import timedelta
     grupos: dict[tuple, list[Venda]] = defaultdict(list)
@@ -470,11 +520,19 @@ def _vendas_x_pagamentos(vendas: list[Venda], pagamentos, datas_pagamento, cfg: 
     for p in pagamentos:
         datas_rep[(p.adquirente, p.cnpj)].append(p.data_vencimento)
 
+    agenda: dict[tuple, list[date]] = defaultdict(list)
+    for v in vendas:
+        if v.fonte == "recebivel":
+            agenda[(v.adquirente, v.cnpj)].append(datas_pagamento[id(v)])
+
     def completo(adq, cnpj, d, bandeira, produto) -> bool:
         ini, fim = cobertura_vendas.get((adq, cnpj), (None, None))
         reps = datas_rep.get((adq, cnpj))
         if ini is None or not reps or not (min(reps) <= d <= max(reps)):
             return False
+        if (adq, cnpj) in com_agenda:  # agenda traz a data exata: basta a data estar no período dela
+            ds = agenda.get((adq, cnpj), [])
+            return bool(ds) and min(ds) <= d <= max(ds)
         t = cfg.taxa_para(adq, produto, bandeira, cnpj, 1, d)
         if t is None:
             return False

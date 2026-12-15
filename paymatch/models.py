@@ -26,6 +26,7 @@ class Venda:
     cartao: str = ""
     cnpj: str = ""             # preenchido pelo motor a partir do cadastro
     origem: str = ""           # arquivo:linha
+    fonte: str = "venda"       # "venda" (relatório de vendas) | "recebivel" (agenda de recebimentos)
 
 
 @dataclass

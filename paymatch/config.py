@@ -19,6 +19,10 @@ class Empresa:
     contas: set[str] = field(default_factory=set)  # contas bancárias (ACCTID), opcional
 
 
+# um produto sem regra própria herda a do produto "pai"
+PRODUTO_PAI = {"credito_prepago": "credito"}
+
+
 @dataclass
 class Taxa:
     adquirente: str
@@ -36,6 +40,7 @@ class Taxa:
 
     def especificidade(self) -> int:
         return sum(x != "*" for x in (self.produto, self.bandeira, self.cnpj)) + \
+            (1 if self.produto in PRODUTO_PAI else 0) + \
             (1 if (self.parcelas_min, self.parcelas_max) != (1, 99) else 0)
 
     def aplica(self, adquirente: str, produto: str, bandeira: str, cnpj: str, parcelas: int,
@@ -44,7 +49,7 @@ class Taxa:
                        or (self.vigente_ate and quando > self.vigente_ate)):
             return False
         return (self.adquirente == adquirente
-                and self.produto in ("*", produto)
+                and self.produto in ("*", produto, PRODUTO_PAI.get(produto))
                 and self.bandeira in ("*", bandeira)
                 and self.cnpj in ("*", cnpj)
                 and self.parcelas_min <= parcelas <= self.parcelas_max)

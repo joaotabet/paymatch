@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ..models import CreditoBancario
 from ..util import data, dinheiro
-from .ofx import identificar_adquirente, pistas
+from .ofx import _pistas_se_adquirente, identificar_adquirente
 
 RE_DATA = re.compile(r"^\s*(\d{2}/\d{2}/\d{4})\b")
 RE_VALOR = re.compile(r"(?<![\d/.,])-?\d{1,3}(?:\.\d{3})*,\d{2}(?![\d,])")
@@ -120,7 +120,7 @@ def _bradesco(paginas: list[str], tudo: str) -> Extrato:
                 break
             if not linha.strip() or re.search(r"Folha \d+/\d+|Extrato de:|Agência \||Total Disponível|"
                                               r"Lançamento\s+Dcto|Nome do usuário|Data da operação|"
-                                              r"Extrato Mensal|\| CNPJ", linha):
+                                              r"Extrato Mensal|\| CNPJ|Os dados acima|sujeitos a altera", linha):
                 continue
             m_data = RE_DATA.match(linha)
             if m_data:
@@ -207,6 +207,6 @@ def importar_extrato_pdf(caminho: str | Path, estrito: bool = True) -> list[Cred
         creditos.append(CreditoBancario(
             banco=ext.banco, conta=conta, data=l.data, valor=l.valor, descricao=l.descricao,
             fitid=l.documento or f"{l.data:%Y%m%d}-{i}", adquirente=identificar_adquirente(l.descricao),
-            bandeira=pistas(l.descricao)[0], produto=pistas(l.descricao)[1],
+            **_pistas_se_adquirente(l.descricao),
             origem=f"{caminho.name}:p{l.pagina}"))
     return creditos

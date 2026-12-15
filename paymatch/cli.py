@@ -37,6 +37,8 @@ def detectar(arquivo: Path) -> str | None:
         return "ofx"
     if "identificador rastreavel do pagamento" in cabeca:
         return "stone_pagamentos"
+    if "data de vencimento original" in cabeca and "stone id" in cabeca:
+        return "stone_recebimentos"
     if "stonecode" in cabeca or "stone id" in cabeca:
         return "stone"
     if "cielo" in cabeca or "tid" in cabeca.split():
@@ -57,7 +59,7 @@ def carregar_pasta(arquivos: list[Path]):
             ignorados.append(a)
             continue
         regs = LEITORES[tipo](a)
-        if tipo in ("stone", "cielo"):
+        if tipo in ("stone", "cielo", "stone_recebimentos"):
             vendas += regs
         elif tipo == "stone_pagamentos":
             pagamentos += regs

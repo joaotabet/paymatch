@@ -59,7 +59,7 @@ def test_vendas_stone_layout_real(tmp_path):
     assert len(vendas) == 3  # a "Falha na transacao" não gera recebível
     deb, pre, pix = vendas
     assert deb.liquido == Decimal("19.864") and deb.cnpj == "11222333000181"
-    assert pre.produto == "credito"   # crédito pré-pago é liquidado como crédito
+    assert pre.produto == "credito_prepago"   # pago em ~D+2 e no repasse de crédito
     assert (pix.produto, pix.bandeira, pix.bruto) == ("pix", "pix", Decimal("1000"))
 
 
@@ -79,3 +79,24 @@ def test_extrato_conta_stone():
     assert [(m.valor, m.tarifa) for m in pix] == [(Decimal("120.00"), Decimal("0.24")), (Decimal("30.00"), Decimal("0.06"))]
     assert [m.valor for m in movs if m.categoria == "transferencia_pix"] == [Decimal("-100.00")]
     assert avisos == []
+
+
+RECEBIMENTOS = (
+    "﻿DOCUMENTO;STONECODE;CATEGORIA;DATA DA VENDA;DATA DE VENCIMENTO;DATA DE VENCIMENTO ORIGINAL;BANDEIRA;"
+    "PRODUTO;STONE ID;QTD DE PARCELAS;Nº DA PARCELA;VALOR BRUTO;VALOR LÍQUIDO;DESCONTO DE MDR;DESCONTO DE "
+    "ANTECIPAÇÃO;DESCONTO UNIFICADO;ÚLTIMO STATUS;DATA DO ÚLTIMO STATUS;ENTRADAS BRUTAS;SAÍDAS BRUTAS\n"
+    "11.222.333/0001-81;123456789;Venda;27/11/2026 22:31:35;30/11/2026;30/11/2026;Visa;Credito Pre-pago;2001;1;1;"
+    "30,000000;29,487000;-0,513000;0,000000;0,000000;Pago;30/11/2026 00:00:00;30,000000;0,000000\n"
+    "11.222.333/0001-81;123456789;Cancelamento;26/11/2026 12:01:49;27/11/2026;27/11/2026;MasterCard;Debito;2002;1;1;"
+    "-50,000000;-49,660000;0,340000;0,000000;0,000000;Pago;27/11/2026 00:00:00;0,000000;-50,000000\n"
+)
+
+
+def test_agenda_de_recebimentos_stone(tmp_path):
+    from paymatch.importers.stone_recebimentos import importar_recebimentos_stone
+    p = tmp_path / "recebimentos_2026-11-01_2026-11-30_x.csv"
+    p.write_text(RECEBIMENTOS, encoding="utf-8")
+    assert detectar(p) == "stone_recebimentos"
+    pre, canc = importar_recebimentos_stone(p)
+    assert pre.fonte == "recebivel" and pre.data_prevista == date(2026, 11, 30) and pre.produto == "credito_prepago"
+    assert canc.bruto == Decimal("-50") and canc.liquido == Decimal("-49.66") and canc.data_prevista == date(2026, 11, 27)

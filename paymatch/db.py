@@ -97,6 +97,10 @@ class Banco:
                 self.con.execute(f"ALTER TABLE creditos ADD COLUMN {coluna} {tipo}")
             except sqlite3.OperationalError:
                 pass
+        try:
+            self.con.execute("ALTER TABLE vendas ADD COLUMN fonte TEXT DEFAULT 'venda'")
+        except sqlite3.OperationalError:
+            pass
 
     # ---------------- importação ----------------
     def ja_importado(self, conteudo: bytes) -> sqlite3.Row | None:
@@ -121,19 +125,19 @@ class Banco:
                 if isinstance(r, Venda):
                     base = "|".join(str(x) for x in (
                         r.adquirente, r.estabelecimento, r.data_venda, r.id_transacao, r.nsu,
-                        r.autorizacao, r.parcela, r.bruto, r.liquido))
+                        r.autorizacao, r.parcela, r.bruto, r.liquido)) + ("" if r.fonte == "venda" else f"|{r.fonte}")
                     vistos[base] += 1
                     chave = hashlib.sha1(f"{base}#{vistos[base]}".encode()).hexdigest()
                     cur = self.con.execute(
                         "INSERT OR IGNORE INTO vendas(arquivo_id,chave,adquirente,estabelecimento,"
                         "data_venda,bandeira,produto,parcelas,parcela,bruto,taxa,liquido,data_prevista,"
-                        "nsu,autorizacao,id_transacao,cartao,origem) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "nsu,autorizacao,id_transacao,cartao,origem,fonte) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (arq, chave, r.adquirente, r.estabelecimento, r.data_venda.isoformat(),
                          r.bandeira, r.produto, r.parcelas, r.parcela, _micro(r.bruto),
                          _micro(r.taxa_cobrada), _micro(r.liquido),
                          r.data_prevista.isoformat() if r.data_prevista else None, r.nsu,
-                         r.autorizacao, r.id_transacao, r.cartao, r.origem))
+                         r.autorizacao, r.id_transacao, r.cartao, r.origem, r.fonte))
                 elif isinstance(r, PagamentoAdquirente):
                     base = f"{r.adquirente}|{r.id_pagamento}|{r.bandeira}|{r.produto}|{r.valor}"
                     vistos[base] += 1
@@ -177,7 +181,7 @@ class Banco:
             bruto=_demicro(r["bruto"]), taxa_cobrada=_demicro(r["taxa"]), liquido=_demicro(r["liquido"]),
             data_prevista=date.fromisoformat(r["data_prevista"]) if r["data_prevista"] else None,
             nsu=r["nsu"], autorizacao=r["autorizacao"], id_transacao=r["id_transacao"],
-            cartao=r["cartao"], origem=r["origem"])
+            cartao=r["cartao"], origem=r["origem"], fonte=r["fonte"] or "venda")
             for r in self.con.execute("SELECT * FROM vendas ORDER BY data_venda, id")]
         creditos = [CreditoBancario(
             banco=r["banco"], conta=r["conta"], data=date.fromisoformat(r["data"]),
