@@ -6,3 +6,4 @@ dados/
 *.db
 *.sqlite3
 .venv/
+navegador/dist/

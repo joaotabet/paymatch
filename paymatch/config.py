@@ -140,3 +140,22 @@ def carregar_config(caminho: str | Path) -> Config:
         tolerancia_deposito=Decimal(str(c.get("tolerancia_deposito", "0.05"))),
         dias_busca_deposito=int(c.get("dias_busca_deposito", 3)),
     )
+
+
+def _lista_toml(itens) -> str:
+    return "[" + ", ".join('"' + str(i).replace("\\", "").replace('"', "") + '"' for i in sorted(itens)) + "]"
+
+
+def config_para_toml(cfg: Config) -> str:
+    """Grava o cadastro de empresas e os parâmetros (as taxas ficam no banco de dados)."""
+    out = ["# Cadastro do PayMatch", "[conciliacao]",
+           f"tolerancia_taxa = {cfg.tolerancia_taxa}", f"tolerancia_deposito = {cfg.tolerancia_deposito}",
+           f"dias_busca_deposito = {cfg.dias_busca_deposito}", ""]
+    for e in cfg.empresas:
+        nome = e.nome.replace("\\", "").replace('"', "")
+        out += ["[[empresas]]", f'cnpj = "{e.cnpj}"', f'nome = "{nome}"']
+        for adq in ("stone", "cielo", "fitcard"):
+            if e.estabelecimentos.get(adq):
+                out.append(f"{adq} = {_lista_toml(e.estabelecimentos[adq])}")
+        out += [f"contas = {_lista_toml(e.contas)}", ""]
+    return "\n".join(out)

@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PayMatch</title>
+<meta name="claude:search" content="PayMatch é uma plataforma de conciliação de cartões: compara as vendas e os pagamentos das adquirentes com os extratos bancários e aponta taxas acima do contrato, depósitos a menor, atrasos e aluguel de máquina. A pessoa envia relatórios e extratos, cadastra as taxas contratadas e trata as exceções. Painel em azul-marinho e verde, parecido com um sistema de conciliação financeira.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Montserrat:wght@600;700&display=swap">
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#f4f7fb;color:#13203a;font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+#carga{min-height:100vh;display:grid;place-items:center;padding:24px}
+#carga .c{width:min(460px,100%);text-align:center}
+#carga img{width:min(360px,90%);height:auto}
+#carga p{color:#5a6780;margin:18px 0 10px}
+.barra{height:8px;background:#e3e8f0;border-radius:4px;overflow:hidden}
+.barra i{display:block;height:100%;width:0;background:#40af03;transition:width .3s}
+@media (prefers-reduced-motion:reduce){.barra i{transition:none}}
+#aviso{display:none;background:#fff4d6;color:#6b4600;padding:8px 32px;font-size:13px;border-bottom:1px solid #f0d58a}
+#ocupado{position:fixed;inset:0;background:#02224933;display:none;place-items:center;z-index:9}
+#ocupado div{background:#fff;padding:16px 22px;border-radius:10px;box-shadow:0 4px 20px #0003;font-weight:600;color:#022249}
+#erro{display:none;color:#b42318;margin-top:12px;white-space:pre-wrap;text-align:left;font-size:13px}
+</style>
+<style id="pmcss"></style>
+</head>
+<body>
+<div id="carga"><div class="c">
+<img alt="PayMatch" src="__LOGO__">
+<p id="etapa">Abrindo a plataforma…</p>
+<div class="barra"><i id="prog"></i></div>
+<div id="erro"></div>
+</div></div>
+<div id="aviso"></div>
+<div id="app" hidden></div>
+<div id="ocupado"><div id="ocupadoMsg">Processando…</div></div>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.29.5/full/pyodide.js"></script>
+<script>
+{
+const PYO = "https://cdn.jsdelivr.net/pyodide/v0.29.5/full/";
+const $ = id => document.getElementById(id);
+let py, ses, db = null, assets = null, downloads = null, usuario = "joao";
+let atual = {caminho: "/", q: {}};
+let persiste = false;
+
+const etapa = (t, pct) => { $("etapa").textContent = t; if (pct != null) $("prog").style.width = pct + "%"; };
+const ocupado = (t) => { $("ocupadoMsg").textContent = t || "Processando…"; $("ocupado").style.display = t === false ? "none" : "grid"; };
+const aviso = (t) => { const a = $("aviso"); a.textContent = t || ""; a.style.display = t ? "block" : "none"; };
+function falha(e) {
+  console.error(e);
+  const el = $("erro"); el.style.display = "block";
+  el.textContent = "Não consegui abrir a plataforma: " + (e && e.message ? e.message : e);
+}
+
+async function cap(nome) {
+  try { if (!window.claude || !window.claude.use) return null; return await window.claude.use(nome); }
+  catch (e) { return null; }
+}
+const comPrazo = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error("tempo esgotado")), ms))]);
+
+// ---------------- persistência ----------------
+async function lerEstado() {
+  const est = {taxas: null, excecoes: [], auditoria: []};
+  let config = "", arquivos = [];
+  if (!db) return {est, config, arquivos};
+  const [cfg, tx, ex, au, ar] = await comPrazo(Promise.all([
+    db.doc("config/principal").get(), db.doc("estado/taxas").get(),
+    db.collection("excecoes").get(), db.collection("auditoria").get(), db.collection("arquivos").get()]), 30000);
+  if (cfg.exists) config = cfg.data().toml || "";
+  if (tx.exists) est.taxas = tx.data().linhas || [];
+  est.excecoes = ex.docs.map(d => d.data());
+  for (const d of au.docs) est.auditoria.push(...(d.data().linhas || []));
+  arquivos = ar.docs.map(d => Object.assign({doc: d.id}, d.data()))
+    .sort((a, b) => String(a.quando).localeCompare(String(b.quando)));
+  return {est, config, arquivos};
+}
+
+async function salvarMudancas() {
+  const m = JSON.parse(ses.mudancas());
+  if (!persiste) return;
+  try {
+    const meses = {};
+    for (const l of m.auditoria) (meses[String(l.quando).slice(0, 7)] ||= []).push(l);
+    for (const [mes, linhas] of Object.entries(meses)) {
+      const ref = db.doc("auditoria/" + mes);
+      const s = await ref.get();
+      const velhas = s.exists ? (s.data().linhas || []) : [];
+      const ids = new Set(linhas.map(l => l.id));
+      await ref.set({linhas: velhas.filter(l => !ids.has(l.id)).concat(linhas)});
+    }
+    for (const x of m.excecoes) await db.doc("excecoes/" + x.chave).set(x);
+    if (m.taxas) await db.doc("estado/taxas").set({linhas: m.taxas});
+  } catch (e) {
+    console.error(e);
+    aviso("Atenção: a última alteração não foi salva (" + (e.code || e.message) + "). Ela vale só até fechar a página.");
+  }
+}
+
+async function guardarArquivo(arq, file, r) {
+  // original + registros lidos ficam como anexos; o índice fica no banco de documentos
+  const tipoOrig = /\.pdf$/i.test(file.name) ? "application/pdf" : (/\.(csv|xls)$/i.test(file.name) ? "text/csv" : "text/plain");
+  const orig = await assets.upload(new Blob([arq], {type: tipoOrig}));
+  const regs = await assets.upload(new Blob([r.registros_json], {type: "application/json"}));
+  const doc = {nome: r.arquivo, tipo: r.tipo, sha: r.sha, quando: agoraLocal(), usuario,
+               original: orig.id, registros: regs.id, linhas: r.linhas, versao: r.versao};
+  await db.doc("arquivos/" + r.sha.slice(0, 40)).set(doc);
+}
+
+function agoraLocal() {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+// ---------------- telas ----------------
+function mostrar(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  $("pmcss").textContent = [...doc.querySelectorAll("style")].map(s => s.textContent).join("\n");
+  $("app").innerHTML = doc.body.innerHTML;
+  if (atual.caminho === "/relatorio" && downloads) {
+    const b = document.createElement("button");
+    b.textContent = "Baixar relatório (HTML)"; b.id = "baixarRel"; b.style.margin = "0 0 14px";
+    b.addEventListener("click", () => baixar("paymatch-relatorio.html", html));
+    const main = $("app").querySelector("main"); if (main) main.prepend(b);
+  }
+  if (!downloads) $("app").querySelectorAll("a[href^='/exportar/']").forEach(a => a.remove());
+  window.scrollTo(0, 0);
+}
+
+async function baixar(nome, dados) {
+  try { await downloads.save({filename: nome, data: dados}); }
+  catch (e) { if (e.code !== "declined") aviso("Não foi possível baixar o arquivo (" + (e.code || e.message) + ")."); }
+}
+
+async function ir(metodo, caminho, q = {}, form = {}) {
+  ocupado(metodo === "POST" ? "Salvando e conciliando…" : "Carregando…");
+  try {
+    const referer = atual.caminho + (Object.keys(atual.q).length ? "?" + new URLSearchParams(atual.q) : "");
+    const r = JSON.parse(ses.requisicao(metodo, caminho, JSON.stringify(q), JSON.stringify(form), usuario, referer));
+    if (metodo === "POST") await salvarMudancas();
+    if (caminho === "/cadastro" && metodo === "POST" && persiste) {
+      try { await db.doc("config/principal").set({toml: ses.config_atual()}); }
+      catch (e) { aviso("Atenção: o cadastro de empresas não foi salvo (" + (e.code || e.message) + ")."); }
+    }
+    if (r.redirecionar) {
+      const u = new URL(r.redirecionar, "https://x");
+      return ir("GET", u.pathname, Object.fromEntries(u.searchParams));
+    }
+    if (r.baixar) { if (downloads) await baixar(r.baixar, r.corpo); return; }
+    atual = {caminho, q};
+    mostrar(r.corpo);
+  } catch (e) { console.error(e); aviso("Erro: " + e.message); }
+  finally { ocupado(false); }
+}
+
+async function importar(files) {
+  const resultados = [];
+  let i = 0;
+  for (const file of files) {
+    i++;
+    ocupado(`Lendo ${file.name} (${i} de ${files.length})…`);
+    await new Promise(r => setTimeout(r, 30));
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const pyBuf = py.toPy(buf);
+    let r;
+    try { r = JSON.parse(ses.ler(file.name, pyBuf)); } finally { pyBuf.destroy(); }
+    if (r.status === "ok") {
+      let salvo = false;
+      if (persiste && assets) {
+        ocupado(`Guardando ${file.name}…`);
+        try { await guardarArquivo(buf, file, r); salvo = true; }
+        catch (e) { console.error(e); r.aviso = e.code || e.message; }
+      }
+      r.mensagem = ses.gravar_novo(r.arquivo, r.tipo, r.sha, r.registros_json, usuario) +
+        (salvo ? "" : (persiste ? ` (atenção: não ficou guardado: ${r.aviso})` : " (só nesta sessão)"));
+      delete r.registros_json;
+    }
+    resultados.push({arquivo: r.arquivo, status: r.status, mensagem: r.mensagem});
+  }
+  ocupado("Conciliando…");
+  await new Promise(r => setTimeout(r, 30));
+  const html = ses.painel_importacao(JSON.stringify(resultados));
+  await salvarMudancas();
+  atual = {caminho: "/", q: {}};
+  mostrar(html);
+  ocupado(false);
+}
+
+function formObj(form, submitter) {
+  const fd = new FormData(form, submitter || undefined), o = {};
+  for (const [k, v] of fd.entries()) if (typeof v === "string" && !(k in o)) o[k] = v;
+  return o;
+}
+
+$("app").addEventListener("click", ev => {
+  const a = ev.target.closest("a[href]");
+  if (!a) return;
+  const href = a.getAttribute("href");
+  if (!href.startsWith("/")) return;
+  ev.preventDefault();
+  const u = new URL(href, "https://x");
+  ir("GET", u.pathname, Object.fromEntries(u.searchParams));
+});
+
+$("app").addEventListener("submit", ev => {
+  const form = ev.target;
+  ev.preventDefault();
+  const acao = form.getAttribute("action") || atual.caminho;
+  const metodo = (form.getAttribute("method") || "get").toUpperCase();
+  const arquivo = form.querySelector("input[type=file]");
+  if (arquivo) {
+    if (arquivo.files.length) importar([...arquivo.files]);
+    return;
+  }
+  const dados = formObj(form, ev.submitter);
+  if (metodo === "GET") ir("GET", acao, dados); else ir("POST", acao, {}, dados);
+});
+
+$("app").addEventListener("change", ev => {
+  // seleção de status nas exceções salva na hora quando o formulário pede
+  const f = ev.target.closest("form[data-auto]");
+  if (f) f.requestSubmit();
+});
+
+// ---------------- início ----------------
+async function iniciar() {
+  etapa("Carregando o motor de conciliação…", 8);
+  py = await loadPyodide({indexURL: PYO});
+  etapa("Carregando o banco de dados…", 30);
+  await py.loadPackage("sqlite3");
+  etapa("Carregando o PayMatch…", 40);
+  const zip = await (await fetch("paymatch.zip")).arrayBuffer();
+  py.unpackArchive(zip, "zip", {extractDir: "/pm"});
+  py.runPython("import sys; sys.path.insert(0, '/pm')");
+  ses = py.pyimport("paymatch.navegador").Sessao();
+
+  etapa("Conectando ao armazenamento…", 48);
+  [db, assets, downloads] = await Promise.all([cap("db"), cap("assets"), cap("downloads")]);
+  const user = await cap("user");
+  try { if (user && !(await user.isOwner())) usuario = "colaborador"; } catch (e) {}
+
+  let lido = {est: {taxas: null, excecoes: [], auditoria: []}, config: "", arquivos: []};
+  if (db) {
+    try { lido = await lerEstado(); persiste = true; }
+    catch (e) { console.error(e); aviso("Não consegui ler os dados salvos (" + (e.code || e.message) + "). Nada do que fizer agora será guardado."); }
+  } else {
+    aviso("Modo de demonstração: o armazenamento não está disponível aqui, então nada do que fizer será guardado.");
+  }
+  if (persiste && !assets) aviso("Você pode consultar e tratar exceções, mas só quem edita a plataforma pode enviar arquivos que fiquem guardados.");
+
+  ses.iniciar(lido.config, JSON.stringify(lido.est), new Date().getTimezoneOffset());
+  const n = lido.arquivos.length;
+  let k = 0;
+  for (const a of lido.arquivos) {
+    k++;
+    etapa(`Carregando ${a.nome} (${k} de ${n})…`, 50 + Math.round(40 * k / Math.max(n, 1)));
+    try {
+      let texto;
+      const versaoAtual = py.pyimport("paymatch.navegador").VERSAO_LEITORES;
+      if (a.versao !== versaoAtual && a.original) {
+        // leitor mudou: relê o arquivo original e guarda os registros novos
+        const orig = new Uint8Array(await (await fetch("/_blob/" + a.original)).arrayBuffer());
+        const pb = py.toPy(orig);
+        let r; try { r = JSON.parse(ses.ler(a.nome, pb)); } finally { pb.destroy(); }
+        if (r.status !== "ok") throw new Error(r.mensagem);
+        texto = r.registros_json;
+        if (assets) {
+          try {
+            const regs = await assets.upload(new Blob([texto], {type: "application/json"}));
+            const {doc, ...resto} = a;
+            await db.doc("arquivos/" + doc).set(Object.assign(resto, {registros: regs.id, versao: r.versao, linhas: r.linhas}));
+          } catch (e) { console.error(e); }
+        }
+      } else {
+        texto = await (await fetch("/_blob/" + a.registros)).text();
+      }
+      ses.gravar_salvo(a.nome, a.tipo, a.sha, texto, a.quando, a.usuario || "");
+    } catch (e) {
+      console.error(e);
+      aviso(`Não consegui carregar ${a.nome}: ${e.message}`);
+    }
+    await new Promise(r => setTimeout(r, 0));
+  }
+  etapa("Conciliando…", 94);
+  await new Promise(r => setTimeout(r, 30));
+  ses.abrir();
+  await salvarMudancas();
+  if (persiste && !lido.config) {
+    try { await db.doc("config/principal").set({toml: ses.config_atual()}); } catch (e) {}
+  }
+  etapa("Pronto", 100);
+  $("carga").remove();
+  $("app").hidden = false;
+  await ir("GET", n ? "/" : (lido.config ? "/" : "/cadastro"));
+}
+iniciar().catch(falha);
+}
+</script>
+</body>
+</html>

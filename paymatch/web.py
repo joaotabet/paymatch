@@ -42,6 +42,7 @@ button:hover{background:#236500}button.sec{background:#fff;color:var(--azul);bor
 .box{background:#fff;border-radius:10px;padding:16px;box-shadow:0 1px 3px #02224914;margin-bottom:16px;
 border:1px solid var(--linha)}
 .msg{padding:10px 14px;border-radius:8px;margin-bottom:12px;background:#e4f5d9;border-left:4px solid var(--verde)}
+table.form input{width:100%;min-width:110px}
 .msg.erro{background:#fde4e1;border-left-color:#b42318}.filtros{margin-bottom:12px}
 @media(max-width:600px){nav{padding:0 8px}}
 """
@@ -84,7 +85,7 @@ class App:
     # ---------------- páginas ----------------
     def pagina(self, titulo: str, corpo: str, ativo: str) -> str:
         links = [("/", "Painel"), ("/excecoes", "Exceções"), ("/recebimentos", "Recebimentos"),
-                 ("/arquivos", "Arquivos"), ("/taxas", "Taxas"), ("/auditoria", "Auditoria"),
+                 ("/arquivos", "Arquivos"), ("/taxas", "Taxas"), ("/cadastro", "Empresas"), ("/auditoria", "Auditoria"),
                  ("/relatorio", "Relatório")]
         nav = "".join(f"<a href='{u}' class='{'on' if u == ativo else ''}'>{t}</a>" for u, t in links)
         return (f"<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'>"
@@ -283,7 +284,7 @@ class App:
                        f"<td>{e(', '.join(sorted(emp.estabelecimentos.get('stone', []))))}</td>"
                        f"<td>{e(', '.join(sorted(emp.estabelecimentos.get('cielo', []))))}</td>"
                        f"<td>{e(', '.join(sorted(emp.contas)))}</td></tr>")
-        out.append(f"</table><p class='muted'>Empresas e contas vêm de <code>{e(self.caminho_config)}</code>.</p>")
+        out.append(f"</table><p class='muted'>Para incluir ou mudar empresas e contas, use a aba <a href='/cadastro'>Empresas</a>.</p>")
         return self.pagina("Taxas", "".join(out), "/taxas")
 
     def salvar_taxas(self, form: dict, usuario: str) -> str:
@@ -324,6 +325,54 @@ class App:
         self.banco.gravar_taxas(adq, novas, vig, usuario)
         self.atualizar()
         return self.taxas({"adquirente": adq}, f"<div class='msg'>{len(novas)} taxas salvas. Conciliação refeita.</div>")
+
+    def cadastro(self, msg: str = "") -> str:
+        linhas = list(self.cfg.empresas) + [None, None]
+        out = [msg, "<div class='box'><p class='muted'>Cada empresa (CNPJ) com seus códigos nas adquirentes "
+               "(Stonecode, número do estabelecimento na Cielo, Fitcard) e as contas bancárias onde caem os "
+               "pagamentos, no formato agência/conta. Separe vários códigos ou contas por vírgula. Para tirar uma "
+               "empresa, apague o CNPJ.</p><form method='post' action='/cadastro'><div style='overflow-x:auto'><table class='form'><tr><th>Nome</th>"
+               "<th>CNPJ</th><th>Stone</th><th>Cielo</th><th>Fitcard</th><th>Contas bancárias</th></tr>"]
+        for i, emp in enumerate(linhas):
+            def v(x):
+                return e(x) if x else ""
+            est = emp.estabelecimentos if emp else {}
+            out.append(
+                f"<tr><td><input name='nome_{i}' value='{v(emp.nome if emp else '')}' size='22'></td>"
+                f"<td><input name='cnpj_{i}' value='{v(_fmt_cnpj(emp.cnpj) if emp else '')}' size='18'></td>"
+                + "".join(f"<td><input name='{a}_{i}' value='{v(', '.join(sorted(est.get(a, ()))))}' size='14'></td>"
+                          for a in ("stone", "cielo", "fitcard"))
+                + f"<td><input name='contas_{i}' value='{v(', '.join(sorted(emp.contas)) if emp else '')}' size='30'>"
+                f"</td></tr>")
+        out.append(f"</table></div><input type='hidden' name='n' value='{len(linhas)}'><p><button>Salvar empresas"
+                   "</button></p></form></div>")
+        return self.pagina("Empresas", "".join(out), "/cadastro")
+
+    def salvar_cadastro(self, form: dict, usuario: str) -> str:
+        from .config import Empresa, config_para_toml
+        from .util import so_digitos
+        empresas, erros = [], []
+        for i in range(int(form.get("n", "0") or 0)):
+            cnpj = so_digitos(form.get(f"cnpj_{i}", ""))
+            if not cnpj:
+                continue
+            if len(cnpj) != 14:
+                erros.append(f"CNPJ {form.get(f'cnpj_{i}')}")
+                continue
+            def lista(campo):
+                return {x.strip() for x in form.get(f"{campo}_{i}", "").replace(";", ",").split(",") if x.strip()}
+            empresas.append(Empresa(cnpj=cnpj, nome=form.get(f"nome_{i}", "").strip() or cnpj,
+                                    estabelecimentos={a: {so_digitos(c) for c in lista(a) if so_digitos(c)}
+                                                      for a in ("stone", "cielo", "fitcard")},
+                                    contas=lista("contas")))
+        if erros:
+            return self.cadastro("<div class='msg erro'>Não salvei. Confira: " + e("; ".join(erros)) + "</div>")
+        antes = len(self.cfg.empresas)
+        self.cfg.empresas = empresas
+        Path(self.caminho_config).write_text(config_para_toml(self.cfg), encoding="utf-8")
+        self.banco.auditar(usuario, "empresas", "cadastro", f"{antes} empresas", f"{len(empresas)} empresas")
+        self.atualizar()
+        return self.cadastro(f"<div class='msg'>{len(empresas)} empresas salvas. Conciliação refeita.</div>")
 
     def auditoria(self) -> str:
         out = ["<table><tr><th>Quando</th><th>Usuário</th><th>Ação</th><th>Alvo</th><th>Antes</th><th>Depois</th>"
@@ -383,6 +432,7 @@ def responder(app: App, metodo: str, caminho: str, q: dict, form: dict, arquivos
             "/recebimentos": app.recebimentos,
             "/arquivos": app.arquivos,
             "/taxas": lambda: app.taxas(q),
+            "/cadastro": app.cadastro,
             "/auditoria": app.auditoria,
             "/relatorio": lambda: gerar_html(app.res),
         }
@@ -416,6 +466,8 @@ def responder(app: App, metodo: str, caminho: str, q: dict, form: dict, arquivos
         return Resposta(redirecionar=referer or "/excecoes")
     if caminho == "/taxas":
         return Resposta(app.salvar_taxas(form, usuario))
+    if caminho == "/cadastro":
+        return Resposta(app.salvar_cadastro(form, usuario))
     if caminho.startswith("/desfazer/"):
         app.banco.desfazer(int(caminho.rsplit("/", 1)[1]), usuario)
         return Resposta(redirecionar="/auditoria")

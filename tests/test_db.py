@@ -80,7 +80,7 @@ def test_web_responde(tmp_path, pasta):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         base = f"http://127.0.0.1:{srv.server_address[1]}"
-        for rota in ("/", "/excecoes", "/recebimentos", "/arquivos", "/taxas", "/auditoria", "/relatorio"):
+        for rota in ("/", "/excecoes", "/recebimentos", "/arquivos", "/taxas", "/cadastro", "/auditoria", "/relatorio"):
             with urllib.request.urlopen(base + rota) as r:
                 assert r.status == 200
         limite = b"----pm"
@@ -127,3 +127,24 @@ def test_ponte_do_bruto_ao_depositado(tmp_path, pasta):
         assert p["taxas"] > 0
     html_ = secao_taxas_html(res)
     assert "Pontos de atenção" in html_ and "Taxas praticadas" in html_
+
+
+def test_cadastro_de_empresas_pela_tela(tmp_path, pasta):
+    import shutil
+    from paymatch.config import carregar_config
+    from paymatch.web import App
+    cfg = tmp_path / "c.toml"
+    shutil.copy(pasta / "config.toml", cfg)
+    app = App(str(cfg), str(tmp_path / "e.db"))
+    n = len(app.cfg.empresas)
+    form = {"n": str(n + 1), f"cnpj_{n}": "29.051.570/0001-92", f"nome_{n}": 'Posto "Novo"',
+            f"stone_{n}": "587107067", f"contas_{n}": "8265/0099758-8, 0001/613406891"}
+    for i, emp in enumerate(app.cfg.empresas):
+        form.update({f"cnpj_{i}": emp.cnpj, f"nome_{i}": emp.nome, f"stone_{i}": ",".join(emp.estabelecimentos["stone"]),
+                     f"cielo_{i}": ",".join(emp.estabelecimentos["cielo"]), f"contas_{i}": ",".join(emp.contas)})
+    assert "salvas" in app.salvar_cadastro(form, "joao")
+    novo = carregar_config(cfg)
+    assert len(novo.empresas) == n + 1
+    assert novo.empresa_da_conta("0001/613406891").nome == "Posto Novo"
+    assert app.banco.tem_taxas()  # taxas continuam no banco
+    assert "Não salvei" in app.salvar_cadastro({"n": "1", "cnpj_0": "123"}, "joao")

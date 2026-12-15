@@ -155,3 +155,11 @@ pequenas mudanças de nome de coluna se resolvem acrescentando um apelido.
 pip install pytest
 python -m pytest
 ```
+
+## Versão no navegador (protótipo hospedado)
+
+`navegador/` tem a mesma plataforma rodando 100% no navegador (Pyodide): o pacote `paymatch`
+é carregado na página, os arquivos enviados ficam guardados como anexos e o que é feito na
+tela (taxas, empresas, status das exceções, auditoria) fica num banco de documentos.
+
+    python navegador/build.py      # gera navegador/dist/index.html e paymatch.zip

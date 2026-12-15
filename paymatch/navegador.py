@@ -36,30 +36,47 @@ def _para_json(v):
     return v
 
 
+def _campos(cls):
+    return [f.name for f in fields(cls) if f.name != "usado"]
+
+
 def registros_para_json(registros: list) -> str:
-    out = []
+    """Formato compacto: nomes dos campos uma vez por tipo e cada registro como lista."""
+    linhas = []
     for r in registros:
-        d = {k: _para_json(v) for k, v in asdict(r).items() if k != "usado"}
-        out.append([_SIGLA[type(r)], d])
-    return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
+        cls = type(r)
+        linhas.append([_SIGLA[cls]] + [_para_json(getattr(r, c)) for c in _campos(cls)])
+    campos = {s: _campos(c) for s, c in _CLASSES.items()}
+    return json.dumps({"v": 1, "campos": campos, "linhas": linhas}, ensure_ascii=False, separators=(",", ":"))
+
+
+def _conversores(cls, nomes):
+    tipos = {f.name: str(f.type) for f in fields(cls)}
+    out = []
+    for n in nomes:
+        t = tipos.get(n, "")
+        if "Decimal" in t:
+            out.append((n, lambda v: Decimal(v) if v is not None else v))
+        elif "date" in t:
+            out.append((n, lambda v: date.fromisoformat(v) if v else None))
+        elif n in tipos:
+            out.append((n, None))
+        else:
+            out.append((None, None))  # campo que deixou de existir
+    return out
 
 
 def registros_de_json(texto: str) -> list:
+    dados = json.loads(texto)
+    conv = {s: _conversores(_CLASSES[s], nomes) for s, nomes in dados["campos"].items()}
     out = []
-    for sigla, d in json.loads(texto):
-        cls = _CLASSES[sigla]
+    for linha in dados["linhas"]:
+        s = linha[0]
         kw = {}
-        for f in fields(cls):
-            if f.name not in d:
-                continue
-            v = d[f.name]
-            tipo = str(f.type)
-            if v is not None and "Decimal" in tipo:
-                v = Decimal(v)
-            elif v is not None and "date" in tipo:
-                v = date.fromisoformat(v)
-            kw[f.name] = v
-        out.append(cls(**kw))
+        for (nome, f), v in zip(conv[s], linha[1:]):
+            if nome:
+                kw[nome] = f(v) if f else v
+        out.append(_CLASSES[s](**kw))
     return out
 
 
@@ -131,3 +148,99 @@ def mudancas(banco: Banco, desde: int) -> str:
     if taxas is None and desde == 0 and banco.tem_taxas():
         taxas = _linhas(banco, "taxas", _COLS_TAXA, "ORDER BY id")
     return json.dumps({"auditoria": aud, "excecoes": exc, "taxas": taxas}, ensure_ascii=False)
+
+
+# ---------------- sessão usada pela página ----------------
+class Sessao:
+    """Estado do Python enquanto a página está aberta."""
+
+    def __init__(self, pasta: str = "/data"):
+        Path(pasta).mkdir(parents=True, exist_ok=True)
+        self.config = str(Path(pasta) / "config.toml")
+        self.caminho_banco = str(Path(pasta) / "paymatch.db")
+        for p in (self.caminho_banco,):
+            if Path(p).exists():
+                Path(p).unlink()
+        self.banco: Banco | None = None
+        self.app = None
+        self.desde = 0
+
+    def iniciar(self, config_toml: str, estado_json: str, fuso_min: int = 180):
+        """fuso_min: getTimezoneOffset() do navegador (Brasília = 180). O Pyodide roda em UTC."""
+        from datetime import datetime, timedelta, timezone
+        from . import db as _db
+        fuso = timezone(timedelta(minutes=-int(fuso_min)))
+        _db._agora = lambda: datetime.now(fuso).replace(tzinfo=None).isoformat(timespec="seconds")
+        Path(self.config).write_text(config_toml or "", encoding="utf-8")
+        self.banco = Banco(self.caminho_banco)
+        restaurar(self.banco, estado_json)
+        self.desde = marco(self.banco)
+
+    def gravar_salvo(self, nome, tipo, sha, registros_json, quando, usuario) -> int:
+        lidos, _ = gravar(self.banco, nome, tipo, sha, registros_json, quando, usuario, auditar=False)
+        return lidos
+
+    def abrir(self):
+        from .web import App
+        self.banco.con.close()
+        self.app = App(self.config, self.caminho_banco)
+        self.banco = self.app.banco
+
+    def ler(self, nome: str, conteudo) -> str:
+        if hasattr(conteudo, "to_py"):
+            conteudo = conteudo.to_py()
+        conteudo = bytes(conteudo)
+        sha = hashlib.sha256(conteudo).hexdigest()
+        existente = self.banco.con.execute("SELECT importado_em FROM arquivos WHERE sha256=?", (sha,)).fetchone()
+        if existente:
+            return json.dumps({"arquivo": Path(nome).name, "sha": sha, "status": "repetido",
+                               "mensagem": f"já importado em {existente[0][:16].replace('T', ' ')}"})
+        r = ler_arquivo(nome, conteudo)
+        if r["status"] == "ok":
+            r["linhas"] = len(r["registros"])
+            r["registros_json"] = registros_para_json(r.pop("registros"))
+            r["versao"] = VERSAO_LEITORES
+        return json.dumps(r, ensure_ascii=False)
+
+    def gravar_novo(self, nome, tipo, sha, registros_json, usuario) -> str:
+        lidos, novos = gravar(self.banco, nome, tipo, sha, registros_json, None, usuario, auditar=True)
+        return f"{lidos} registros lidos, {novos} novos"
+
+    def painel_importacao(self, resultados_json: str) -> str:
+        import html as _h
+        self.app.atualizar()
+        resultados = json.loads(resultados_json)
+        sync = self.app.ultima_sync
+        itens = "".join(f"<li><b>{_h.escape(r['arquivo'])}</b>: {_h.escape(r['mensagem'])}</li>"
+                        for r in resultados)
+        erro = any(r["status"] == "erro" for r in resultados)
+        msg = (f"<div class='msg{' erro' if erro else ''}'><ul>{itens}</ul>Reconciliação: "
+               f"{sync.get('novas', 0)} exceções novas, {sync.get('resolvidas_auto', 0)} resolvidas "
+               f"automaticamente.</div>")
+        return self.app.painel(msg)
+
+    def requisicao(self, metodo, caminho, q_json, form_json, usuario, referer="") -> str:
+        from .web import responder
+        try:
+            r = responder(self.app, metodo, caminho, json.loads(q_json or "{}"), json.loads(form_json or "{}"),
+                          [], usuario, referer)
+        except Exception as exc:  # mostra o erro na tela em vez de travar a página
+            import html as _h
+            import traceback
+            traceback.print_exc()
+            return json.dumps({"status": 500, "tipo": "text/html", "corpo": self.app.pagina(
+                "Erro", f"<div class='msg erro'>Algo deu errado: {_h.escape(str(exc))}</div>", "")})
+        corpo = r.corpo.decode("utf-8")
+        return json.dumps({"status": r.status, "tipo": r.tipo, "corpo": corpo, "redirecionar": r.redirecionar,
+                           "baixar": r.baixar})
+
+    def marco(self) -> int:
+        return marco(self.banco)
+
+    def mudancas(self) -> str:
+        m = mudancas(self.banco, self.desde)
+        self.desde = marco(self.banco)
+        return m
+
+    def config_atual(self) -> str:
+        return Path(self.config).read_text(encoding="utf-8")
