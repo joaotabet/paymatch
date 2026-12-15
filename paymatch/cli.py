@@ -1,0 +1,111 @@
+"""Linha de comando do PayMatch.
+
+    python -m paymatch exemplo dados/                # gera dados fictícios
+    python -m paymatch conciliar dados/ -c dados/config.toml -o saida/
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .config import carregar_config
+from .importers import importar_cielo, importar_ofx, importar_stone
+from .motor import conciliar
+from .relatorio import gerar_html, salvar_csv
+from .util import brl, ler_texto, normalizar
+
+
+def detectar(arquivo: Path) -> str | None:
+    """Descobre de qual fonte é o arquivo pelo nome e pelo conteúdo."""
+    nome = arquivo.name.lower()
+    if arquivo.suffix.lower() == ".ofx":
+        return "ofx"
+    if arquivo.suffix.lower() not in (".csv", ".txt"):
+        return None
+    if "stone" in nome:
+        return "stone"
+    if "cielo" in nome:
+        return "cielo"
+    cabeca = normalizar(ler_texto(arquivo)[:3000])
+    if "<ofx>" in ler_texto(arquivo)[:3000].lower():
+        return "ofx"
+    if "stonecode" in cabeca or "stone id" in cabeca:
+        return "stone"
+    if "cielo" in cabeca or "tid" in cabeca.split():
+        return "cielo"
+    return None
+
+
+def carregar_pasta(arquivos: list[Path]):
+    vendas, creditos, ignorados = [], [], []
+    for a in arquivos:
+        tipo = detectar(a)
+        if tipo == "stone":
+            vendas += importar_stone(a)
+        elif tipo == "cielo":
+            vendas += importar_cielo(a)
+        elif tipo == "ofx":
+            creditos += importar_ofx(a)
+        else:
+            ignorados.append(a)
+    return vendas, creditos, ignorados
+
+
+def _arquivos(entradas: list[str]) -> list[Path]:
+    saida = []
+    for e in entradas:
+        p = Path(e)
+        if p.is_dir():
+            saida += sorted(x for x in p.iterdir() if x.is_file())
+        else:
+            saida.append(p)
+    return saida
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="paymatch", description="Conciliação de cartões × extrato.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ex = sub.add_parser("exemplo", help="gera dados fictícios para teste")
+    ex.add_argument("pasta")
+    co = sub.add_parser("conciliar", help="concilia arquivos de adquirentes com extratos OFX")
+    co.add_argument("entradas", nargs="+", help="arquivos ou pastas (Stone/Cielo CSV, OFX)")
+    co.add_argument("-c", "--config", required=True, help="cadastro de empresas e taxas (TOML)")
+    co.add_argument("-o", "--saida", default="saida", help="pasta do relatório")
+    web = sub.add_parser("web", help="abre a interface no navegador")
+    web.add_argument("-c", "--config", required=True)
+    web.add_argument("--porta", type=int, default=8000)
+    a = ap.parse_args(argv)
+
+    if a.cmd == "exemplo":
+        from .exemplo import gerar
+        p = gerar(a.pasta)
+        print(f"Dados de exemplo gerados em {p}/")
+        return 0
+    if a.cmd == "web":
+        from .web import servir
+        servir(a.config, a.porta)
+        return 0
+
+    cfg = carregar_config(a.config)
+    vendas, creditos, ignorados = carregar_pasta(
+        [p for p in _arquivos(a.entradas) if p.resolve() != Path(a.config).resolve()])
+    for i in ignorados:
+        print(f"aviso: {i} não reconhecido, ignorado", file=sys.stderr)
+    res = conciliar(vendas, creditos, cfg)
+    saida = Path(a.saida)
+    saida.mkdir(parents=True, exist_ok=True)
+    (saida / "relatorio.html").write_text(gerar_html(res), encoding="utf-8")
+    salvar_csv(res, saida)
+    s = res.resumo()
+    print(f"{s['vendas']} vendas, {len(creditos)} créditos bancários")
+    print(f"bruto {brl(s['bruto'])} · taxas {brl(s['taxas'])} · esperado vencido "
+          f"{brl(s['esperado_vencido'])} · depositado {brl(s['depositado'])}")
+    for tipo, (qtd, imp) in s["por_tipo"].items():
+        print(f"  {tipo}: {qtd} ({brl(imp)})")
+    print(f"relatório: {saida / 'relatorio.html'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
