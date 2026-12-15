@@ -442,6 +442,10 @@ async function lerArquivo(nome, bytes, pdfjs) {
         cielo_recebiveis: () => recebiveisCielo(t, nome)}[tipo]();
     }
     const classe = TIPOS_VENDA.has(tipo) ? "V" : (tipo === "stone_pagamentos" ? "P" : "C");
+    if (classe !== "C") { // Pix da Stone vem sem Stonecode: se o arquivo inteiro é de um só estabelecimento, usa o dele
+      const codigos = new Set(regs.map(r => r.estabelecimento).filter(Boolean));
+      if (codigos.size === 1) { const [c] = codigos; for (const r of regs) if (!r.estabelecimento) r.estabelecimento = c; }
+    }
     return {arquivo: nome, status: "ok", tipo, classe, registros: regs};
   } catch (e) {
     return {arquivo: nome, status: "erro", mensagem: e.message || String(e)};

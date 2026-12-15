@@ -128,13 +128,14 @@ class Banco {
     if (ex) Object.assign(ex, {status: a.antes, recuperado: 0, atualizada_em: this.agora()});
     this.auditar(usuario, "desfazer", a.alvo, a.depois, a.antes);
   }
-  painel() {
-    const pend = this.excecoes.filter(x => ["aberta", "contestacao"].includes(x.status));
+  painel(cnpj = null) {
+    const daEmpresa = (x) => cnpj === null || x.cnpj === cnpj;
+    const pend = this.excecoes.filter(x => daEmpresa(x) && ["aberta", "contestacao"].includes(x.status));
     const porTipo = {};
     for (const x of pend) { (porTipo[x.tipo] ||= [0, 0]); porTipo[x.tipo][0]++; porTipo[x.tipo][1] += x.impacto * CENT; }
     const datas = pend.map(x => x.data).filter(Boolean);
     return {pendentes: pend.length, valor_pendente: soma(pend.filter(x => x.impacto > 0), x => x.impacto * CENT),
-      mais_antiga: datas.length ? minD(datas) : null, recuperado: soma(this.excecoes.filter(x => x.status === "recuperada"), x => x.recuperado * CENT), por_tipo: porTipo};
+      mais_antiga: datas.length ? minD(datas) : null, recuperado: soma(this.excecoes.filter(x => daEmpresa(x) && x.status === "recuperada"), x => x.recuperado * CENT), por_tipo: porTipo};
   }
   // ---- taxas
   taxas(adq = "", vigentesEm = null) {
@@ -246,25 +247,65 @@ class App {
     this.banco = new Banco();
     this.configJSON = configJSON || {};
     this.cfg = new Config(this.configJSON);
-    this.res = null; this.ultimaSync = {}; this.fechamentos = new Map();
+    this.res = null; this.resTodos = null; this.ultimaSync = {}; this.fechamentos = new Map(); this.empresa = null; // null = ainda não escolheu; "" = todas
   }
   atualizar() {
     if (!this.banco.temTaxas() && this.cfg.taxas.length) this.banco.importarTaxas(this.cfg.taxas);
     this.cfg = new Config(this.configJSON);
     this.cfg.taxas = this.banco.taxas();
     const [v, c, p] = this.banco.carregar();
-    this.res = PM.conciliar(v, c, this.cfg, p);
-    this.ultimaSync = this.banco.sincronizar(this.res.ocorrencias);
+    this.resTodos = PM.conciliar(v, c, this.cfg, p);
+    this.ultimaSync = this.banco.sincronizar(this.resTodos.ocorrencias);
+    this.res = this.filtrar(this.resTodos, this.empresa);
+  }
+  // ---- empresa escolhida na entrada (todas = visão do grupo, inclui o que ainda não tem empresa)
+  filtrar(r, cnpj) {
+    if (!cnpj) return r;
+    const de = (x) => x.cnpj === cnpj;
+    const nomes = {}; if (r.nomes[cnpj]) nomes[cnpj] = r.nomes[cnpj];
+    return Object.assign({}, r, {vendas: r.vendas.filter(de), creditos: r.creditos.filter(de), recebimentos: r.recebimentos.filter(de),
+      ocorrencias: r.ocorrencias.filter(de), base: r.base.filter(([v]) => de(v)), nomes});
+  }
+  cnpjAtual() { return this.empresa ? this.empresa : null; }
+  nomeEmpresa() {
+    if (!this.empresa) return "Todas as empresas";
+    const e = (this.configJSON.empresas || []).find(x => soDigitos(x.cnpj || "") === this.empresa);
+    return e ? e.nome : fmtCnpj(this.empresa);
+  }
+  escolher(cnpj) { this.empresa = cnpj || ""; if (this.resTodos) this.res = this.filtrar(this.resTodos, this.empresa); }
+  entrar(msg = "") {
+    const emps = this.configJSON.empresas || [];
+    const r = this.resTodos;
+    const card = (cnpj, nome, sub, ok) => ok
+      ? `<form method='post' action='/entrar' style='margin:0'><input type='hidden' name='empresa' value='${esc(cnpj)}'><button class='empresa'><b>${esc(nome)}</b><span>${sub}</span></button></form>`
+      : `<div class='empresa off'><b>${esc(nome)}</b><span>${sub}</span><a href='/cadastro'>Completar cadastro</a></div>`;
+    const itens = emps.map(e => {
+      const c = soDigitos(e.cnpj || "");
+      if (!c) return card("", e.nome, "CNPJ ainda não cadastrado", false);
+      const n = r ? r.vendas.filter(v => v.cnpj === c).length : 0;
+      const pend = this.banco.painel(c).pendentes;
+      return card(c, e.nome, `${fmtCnpj(c)} · ${milhar(n)} vendas · ${pend} exceção(ões) pendente(s)`, true);
+    });
+    itens.push(card("", "Todas as empresas", "Visão do grupo, inclui o que ainda não tem empresa", true));
+    const css = "<style>.escolha{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-top:14px}" +
+      ".empresa{display:flex;flex-direction:column;gap:6px;align-items:flex-start;text-align:left;width:100%;height:100%;padding:18px;border-radius:12px;" +
+      "background:#fff;color:var(--azul);border:1px solid #dfe5ee;box-shadow:0 1px 3px #0001;cursor:pointer;font:inherit}" +
+      "button.empresa:hover{border-color:var(--verde);box-shadow:0 2px 10px #40af0333}.empresa b{font-size:16px}.empresa span{color:#5a6780;font-size:13px;font-weight:400}" +
+      ".empresa.off{background:#f7f9fc;border-style:dashed;cursor:default}.empresa.off a{font-size:13px}</style>";
+    return `<header><img src='${raiz.PM_LOGO || ""}' alt='PayMatch'><div class='t'><h1>Qual empresa vamos conciliar?</h1><p>Escolha o CNPJ. Dá para trocar a qualquer momento pelo topo da página.</p></div></header>` +
+      `<main>${msg}${css}<div class='escolha'>${itens.join("")}</div></main>`;
   }
   pagina(tit, corpo, ativo) {
     const links = [["/", "Painel"], ["/meses", "Meses"], ["/excecoes", "Exceções"], ["/recebimentos", "Recebimentos"], ["/arquivos", "Arquivos"], ["/taxas", "Taxas"],
       ["/cadastro", "Empresas"], ["/auditoria", "Auditoria"], ["/relatorio", "Relatório"]];
     const nav = links.map(([u, t]) => `<a href='${u}' class='${u === ativo ? "on" : ""}'>${t}</a>`).join("");
-    return `<header><img src='${raiz.PM_LOGO || ""}' alt='PayMatch'><div class='t'><h1>${esc(tit)}</h1><p>Conciliação de cartões × extrato bancário</p></div></header>` +
+    const emp = this.empresa === null ? "" : `<div class='empresa-atual' style='margin-left:auto;text-align:right'><div class='muted' style='font-size:12px'>Empresa</div>` +
+      `<b>${esc(this.nomeEmpresa())}</b>${this.empresa ? `<div class='muted' style='font-size:12px'>${fmtCnpj(this.empresa)}</div>` : ""}<div><a href='/entrar' style='font-size:13px'>Trocar empresa</a></div></div>`;
+    return `<header><img src='${raiz.PM_LOGO || ""}' alt='PayMatch'><div class='t'><h1>${esc(tit)}</h1><p>Conciliação de cartões × extrato bancário</p></div>${emp}</header>` +
       `<nav>${nav}</nav><main>${corpo}</main>`;
   }
   painel(msg = "") {
-    const r = this.res, s = PM.resumo(r), p = this.banco.painel();
+    const r = this.res, s = PM.resumo(r), p = this.banco.painel(this.cnpjAtual());
     const venc = r.recebimentos.filter(x => x.status !== S.PREVISTO), auto = venc.filter(x => x.status === S.OK || x.status === S.ATRASADO);
     const pq = venc.length ? Math.round(auto.length / venc.length * 100) : 0;
     const vv = soma(venc, x => x.esperado), va = soma(auto, x => x.esperado), pv = vv ? Math.round(va / vv * 100) : 0;
@@ -301,14 +342,14 @@ class App {
     return out.join("");
   }
   excecoes(q) {
-    const tipo = q.tipo || "", status = q.status ?? "pendentes", cnpj = q.cnpj || "";
+    const tipo = q.tipo || "", status = q.status ?? "pendentes", cnpj = this.empresa ? this.empresa : (q.cnpj || "");
     const linhas = this.banco.listaExcecoes(tipo, status, cnpj);
     const tipos = [...new Set(this.banco.excecoes.map(x => x.tipo))].sort((a, b) => ordemTipo(a) - ordemTipo(b));
     const opt = (v, atual, rot) => `<option value='${esc(v)}'${v === atual ? " selected" : ""}>${esc(rot)}</option>`;
     const filtro = "<form class='inline filtros' method='get' action='/excecoes'><select name='tipo'>" + opt("", tipo, "Todos os tipos") + tipos.map(t => opt(t, tipo, t)).join("") +
       "</select><select name='status'>" + opt("pendentes", status, "Pendentes") + opt("", status, "Todos") + Object.entries(STATUS_EXCECAO).map(([k, v]) => opt(k, status, v)).join("") +
-      "</select><select name='cnpj'>" + opt("", cnpj, "Todas as empresas") + Object.entries(this.res.nomes).map(([c, n]) => opt(c, cnpj, n)).join("") +
-      `</select><button>Filtrar</button><a href='/exportar/excecoes.csv?tipo=${encodeURIComponent(tipo)}&status=${encodeURIComponent(status)}&cnpj=${encodeURIComponent(cnpj)}'>baixar CSV</a></form>`;
+      (this.empresa ? "</select>" : "</select><select name='cnpj'>" + opt("", cnpj, "Todas as empresas") + Object.entries(this.res.nomes).map(([c, n]) => opt(c, cnpj, n)).join("") + "</select>") +
+      `<button>Filtrar</button><a href='/exportar/excecoes.csv?tipo=${encodeURIComponent(tipo)}&status=${encodeURIComponent(status)}&cnpj=${encodeURIComponent(cnpj)}'>baixar CSV</a></form>`;
     const out = [filtro, `<p class='muted'>${linhas.length} exceção(ões)</p><table><tr><th>Data</th><th>Tipo</th><th>Empresa</th><th>Adq.</th><th>Descrição</th><th>Impacto</th><th>Status</th><th>Ação</th></tr>`];
     const cls = {aberta: "dv", contestacao: "at", recuperada: "ok", resolvida: "ok", ignorada: "pv", auto: "ok"};
     for (const r of linhas.slice(0, 1000)) {
@@ -402,14 +443,14 @@ class App {
     return this.taxas({adquirente: adq}, `<div class='msg'>${novas.length} taxas salvas. Conciliação refeita.</div>`);
   }
   cadastro(msg = "") {
-    const linhas = [...this.cfg.empresas, null, null];
-    const out = [msg, "<div class='box'><p class='muted'>Cada empresa (CNPJ) com seus códigos nas adquirentes (Stonecode, número do estabelecimento na Cielo, Fitcard) e as contas bancárias onde caem os pagamentos, no formato agência/conta. Separe vários códigos ou contas por vírgula. Para tirar uma empresa, apague o CNPJ.</p>" +
+    const linhas = [...(this.configJSON.empresas || []), null, null];
+    const out = [msg, "<div class='box'><p class='muted'>Cada empresa (CNPJ) com seus códigos nas adquirentes (Stonecode, número do estabelecimento na Cielo, Fitcard) e as contas bancárias onde caem os pagamentos, no formato agência/conta. Separe vários códigos ou contas por vírgula. Uma empresa pode ficar só com o nome até você ter o CNPJ e os códigos. Para tirar uma empresa, apague o nome e o CNPJ.</p>" +
       "<form method='post' action='/cadastro'><div style='overflow-x:auto'><table class='form'><tr><th>Nome</th><th>CNPJ</th><th>Stone</th><th>Cielo</th><th>Fitcard</th><th>Contas bancárias</th></tr>"];
     linhas.forEach((emp, i) => {
-      const est = emp ? emp.estabelecimentos : {};
-      out.push(`<tr><td><input name='nome_${i}' value='${esc(emp ? emp.nome : "")}'></td><td><input name='cnpj_${i}' value='${esc(emp ? fmtCnpj(emp.cnpj) : "")}'></td>` +
-        ["stone", "cielo", "fitcard"].map(a => `<td><input name='${a}_${i}' value='${esc(est[a] ? [...est[a]].sort().join(", ") : "")}'></td>`).join("") +
-        `<td><input name='contas_${i}' value='${esc(emp ? [...emp.contas].sort().join(", ") : "")}'></td></tr>`);
+      const c = emp ? soDigitos(emp.cnpj || "") : "";
+      out.push(`<tr><td><input name='nome_${i}' value='${esc(emp ? emp.nome : "")}'></td><td><input name='cnpj_${i}' placeholder='00.000.000/0000-00' value='${esc(c ? fmtCnpj(c) : "")}'></td>` +
+        ["stone", "cielo", "fitcard"].map(a => `<td><input name='${a}_${i}' value='${esc(emp && emp[a] ? [...emp[a]].sort().join(", ") : "")}'></td>`).join("") +
+        `<td><input name='contas_${i}' value='${esc(emp && emp.contas ? [...emp.contas].sort().join(", ") : "")}'></td></tr>`);
     });
     out.push(`</table></div><input type='hidden' name='n' value='${linhas.length}'><p><button>Salvar empresas</button></p></form></div>`);
     return this.pagina("Empresas", out.join(""), "/cadastro");
@@ -418,16 +459,18 @@ class App {
     const empresas = [], erros = [];
     const lista = (v) => String(v || "").replace(/;/g, ",").split(",").map(x => x.trim()).filter(Boolean);
     for (let i = 0; i < +(form.n || 0); i++) {
-      const cnpj = soDigitos(form[`cnpj_${i}`] || "");
-      if (!cnpj) continue;
+      const cnpj = soDigitos(form[`cnpj_${i}`] || ""), nome = (form[`nome_${i}`] || "").trim();
+      if (!cnpj && !nome) continue;
+      if (!cnpj) { empresas.push({cnpj: "", nome, stone: [], cielo: [], fitcard: [], contas: lista(form[`contas_${i}`])}); continue; }
       if (cnpj.length !== 14) { erros.push(`CNPJ ${form[`cnpj_${i}`]}`); continue; }
       empresas.push({cnpj, nome: (form[`nome_${i}`] || "").trim() || cnpj, stone: lista(form[`stone_${i}`]).map(soDigitos).filter(Boolean),
         cielo: lista(form[`cielo_${i}`]).map(soDigitos).filter(Boolean), fitcard: lista(form[`fitcard_${i}`]).map(soDigitos).filter(Boolean), contas: lista(form[`contas_${i}`])});
     }
     if (erros.length) return this.cadastro(`<div class='msg erro'>Não salvei. Confira: ${esc(erros.join("; "))}</div>`);
-    const antes = this.cfg.empresas.length;
+    const antes = (this.configJSON.empresas || []).length;
     this.configJSON = Object.assign({}, this.configJSON, {empresas});
     this.banco.auditar(usuario, "empresas", "cadastro", `${antes} empresas`, `${empresas.length} empresas`);
+    if (this.empresa && !empresas.some(e => e.cnpj === this.empresa)) this.empresa = null;
     this.atualizar();
     return this.cadastro(`<div class='msg'>${empresas.length} empresas salvas. Conciliação refeita.</div>`);
   }
@@ -442,6 +485,7 @@ class App {
     return this.pagina("Auditoria", out.join(""), "/auditoria");
   }
   // ---- histórico mês a mês (mês = mês em que o dinheiro deveria cair na conta)
+  chaveFech(mes) { return `${this.empresa || "grupo"}_${mes}`; }
   resMes(mes) {
     const r = this.res, no = (d) => !!d && String(d).slice(0, 7) === mes;
     const base = r.base.filter(([, dp]) => no(dp));
@@ -452,14 +496,14 @@ class App {
     const ms = new Set();
     for (const [, dp] of this.res.base) if (dp) ms.add(String(dp).slice(0, 7));
     for (const r of this.res.recebimentos) ms.add(String(r.data_prevista).slice(0, 7));
-    for (const m of this.fechamentos.keys()) ms.add(m);
+    for (const f of this.fechamentos.values()) if (f.empresa === (this.empresa || "grupo")) ms.add(f.mes);
     return [...ms].sort().reverse();
   }
   numerosMes(mes) {
     const rm = this.resMes(mes), s = PM.resumo(rm);
     const rs = rm.recebimentos, n = (st) => rs.filter(x => st.includes(x.status)).length;
     const pend = n([S.PREVISTO]), div = n([S.DIVERGENTE, S.NAO_ENC]);
-    const exc = this.banco.excecoes.filter(x => String(x.data || "").slice(0, 7) === mes && ["aberta", "contestacao"].includes(x.status));
+    const exc = this.banco.excecoes.filter(x => String(x.data || "").slice(0, 7) === mes && (!this.empresa || x.cnpj === this.empresa) && ["aberta", "contestacao"].includes(x.status));
     const situacao = !rs.length && !rm.vendas.length ? "Sem dados" : pend && div ? "Com divergências · faltam extratos" : pend ? "Faltam extratos"
       : div ? "Com divergências" : exc.length ? "Conciliado · com pontos de atenção" : "Conciliado";
     const venc = rs.filter(x => x.status !== S.PREVISTO), esperado = soma(venc, x => x.esperado), depositado = soma(venc, x => x.depositado);
@@ -474,7 +518,7 @@ class App {
     else {
       out.push("<div style='overflow-x:auto'><table><tr><th>Mês</th><th>Vendas pagas</th><th>Bruto</th><th>Taxas</th><th>Taxa efetiva</th><th>Esperado</th><th>Depositado</th><th>Diferença</th><th>Sem extrato ainda</th><th>Exceções</th><th>Situação</th><th>Fechamento</th></tr>");
       for (const m of ms) {
-        const x = this.numerosMes(m), f = this.fechamentos.get(m);
+        const x = this.numerosMes(m), f = this.fechamentos.get(this.chaveFech(m));
         const cls = x.situacao.startsWith("Conciliado") ? (x.excecoes ? "at" : "ok") : x.situacao === "Faltam extratos" ? "pv" : "dv";
         out.push(`<tr><td><a href='/meses/${m}'>${esc(nomeMes(m))}</a></td><td class='n'>${milhar(x.vendas)}</td><td class='n'>${brl(x.bruto)}</td><td class='n'>${brl(x.taxas)}</td>` +
           `<td class='n'>${pct(x.taxas, x.bruto)}</td><td class='n'>${brl(x.esperado)}</td><td class='n'>${brl(x.depositado)}</td><td class='n'>${brl(x.diferenca)}</td>` +
@@ -487,7 +531,7 @@ class App {
   }
   mesPagina(mes, msg = "") {
     if (!/^\d{4}-\d{2}$/.test(mes)) return this.pagina("Não encontrado", "<p>Mês inválido.</p>", "/meses");
-    const x = this.numerosMes(mes), f = this.fechamentos.get(mes);
+    const x = this.numerosMes(mes), f = this.fechamentos.get(this.chaveFech(mes));
     const topo = [msg, `<p><a href='/meses'>← todos os meses</a></p><div class='box'><b>${esc(nomeMes(mes))}</b> · <span class='muted'>${esc(x.situacao)}</span>`];
     if (f) topo.push(`<p class='muted'>Mês fechado em ${fmtData(String(f.quando).slice(0, 10))} por ${esc(f.usuario || "—")}: depositado ${brl(dinheiro(f.depositado))}, diferença ${brl(dinheiro(f.diferenca))}. <a href='/meses/${mes}/guardado'>Ver o relatório guardado</a>.</p>`);
     if (x.pend) topo.push(`<p class='muted'>Ainda há ${x.pend} pagamento(s) previstos neste mês sem extrato que cubra a data. Envie os extratos para concluir.</p>`);
@@ -496,17 +540,17 @@ class App {
     return this.pagina("Conciliação de " + nomeMes(mes), topo.join("") + this.relatorio(x.rm, "Vendas pagas no mês"), "/meses");
   }
   fechar(mes, usuario, assetId) {
-    const x = this.numerosMes(mes), antes = this.fechamentos.get(mes);
-    const doc = {mes, quando: this.banco.agora(), usuario: usuario || "", relatorio: assetId, situacao: x.situacao, vendas: x.vendas,
+    const x = this.numerosMes(mes), antes = this.fechamentos.get(this.chaveFech(mes));
+    const doc = {mes, empresa: this.empresa || "grupo", nome_empresa: this.nomeEmpresa(), quando: this.banco.agora(), usuario: usuario || "", relatorio: assetId, situacao: x.situacao, vendas: x.vendas,
       bruto: decStr(x.bruto), taxas: decStr(x.taxas), esperado: decStr(x.esperado), depositado: decStr(x.depositado), diferenca: decStr(x.diferenca),
       excecoes: x.excecoes, impacto: decStr(x.impacto)};
-    this.fechamentos.set(mes, doc);
-    this.banco.auditar(usuario, "fechar_mes", mes, antes ? "fechado em " + fmtData(String(antes.quando).slice(0, 10)) : "aberto",
+    this.fechamentos.set(this.chaveFech(mes), doc);
+    this.banco.auditar(usuario, "fechar_mes", `${mes} · ${this.nomeEmpresa()}`, antes ? "fechado em " + fmtData(String(antes.quando).slice(0, 10)) : "aberto",
       `depositado ${brl(x.depositado)} · diferença ${brl(x.diferenca)}`);
     return doc;
   }
   guardadoPagina(mes, html) {
-    const f = this.fechamentos.get(mes);
+    const f = this.fechamentos.get(this.chaveFech(mes));
     if (!f) return this.pagina("Não encontrado", "<p>Este mês ainda não foi fechado.</p>", "/meses");
     return this.pagina("Fechamento de " + nomeMes(mes), `<p><a href='/meses/${mes}'>← ver ${esc(nomeMes(mes))} com os dados de hoje</a></p>` +
       `<div class='msg'>Cópia guardada em ${fmtData(String(f.quando).slice(0, 10))} ${esc(String(f.quando).slice(11, 16))} por ${esc(f.usuario || "—")}. ` +
@@ -558,7 +602,7 @@ class App {
   csvExcecoes(q) {
     const cel = (v) => { const s = String(v ?? ""); return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const l = [["id", "data", "tipo", "empresa", "cnpj", "adquirente", "descricao", "impacto", "status", "nota", "referencia"]];
-    for (const r of this.banco.listaExcecoes(q.tipo || "", q.status || "", q.cnpj || ""))
+    for (const r of this.banco.listaExcecoes(q.tipo || "", q.status || "", this.empresa || q.cnpj || ""))
       l.push([r.id, fmtData(r.data), r.tipo, this.res.nomes[r.cnpj] || "", fmtCnpj(r.cnpj), r.adquirente, r.descricao, PM.dec2(r.impacto * CENT),
         STATUS_EXCECAO[r.status] || r.status, r.nota, r.referencia]);
     return "﻿" + l.map(x => x.map(cel).join(";")).join("\r\n") + "\r\n";
@@ -567,6 +611,8 @@ class App {
     if (metodo === "GET") {
       const rotas = {"/": () => this.painel(), "/excecoes": () => this.excecoes(q), "/recebimentos": () => this.recebimentos(), "/arquivos": () => this.arquivos(),
         "/taxas": () => this.taxas(q), "/cadastro": () => this.cadastro(), "/auditoria": () => this.auditoria(), "/relatorio": () => this.relatorioPagina()};
+      if (caminho === "/entrar") return {corpo: this.entrar()};
+      if (this.empresa === null && caminho !== "/cadastro") return {corpo: this.entrar()};
       if (rotas[caminho]) return {corpo: rotas[caminho]()};
       if (caminho === "/meses") return {corpo: this.meses()};
       const m = caminho.match(/^\/meses\/(\d{4}-\d{2})$/);
@@ -574,6 +620,7 @@ class App {
       if (caminho === "/exportar/excecoes.csv") return {baixar: "excecoes.csv", corpo: this.csvExcecoes(q)};
       return {corpo: this.pagina("Não encontrado", "<p>Página não encontrada.</p>", "")};
     }
+    if (caminho === "/entrar") { this.escolher(soDigitos(form.empresa || "")); return {redirecionar: "/"}; }
     if (caminho.startsWith("/excecoes/")) {
       let rec = null;
       if ((form.recuperado || "").trim()) { try { rec = dinheiro(form.recuperado); } catch (e) { rec = null; } }

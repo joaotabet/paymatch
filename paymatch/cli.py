@@ -53,14 +53,14 @@ def detectar(arquivo: Path) -> str | None:
 
 
 def carregar_pasta(arquivos: list[Path]):
-    from .servico import LEITORES
+    from .servico import LEITORES, completar_estabelecimento
     vendas, creditos, pagamentos, ignorados = [], [], [], []
     for a in arquivos:
         tipo = detectar(a)
         if tipo is None:
             ignorados.append(a)
             continue
-        regs = LEITORES[tipo](a)
+        regs = completar_estabelecimento(LEITORES[tipo](a))
         if tipo in ("stone", "cielo", "stone_recebimentos", "cielo_recebiveis"):
             vendas += regs
         elif tipo == "stone_pagamentos":

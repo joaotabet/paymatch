@@ -41,7 +41,7 @@ body{margin:0;background:#f4f7fb;color:#13203a;font:15px/1.5 Inter,system-ui,san
 <script src="plataforma.js"></script>
 <script>
 {
-const VERSAO = "js-1";
+const VERSAO = "js-2";
 const $ = id => document.getElementById(id);
 let db = null, assets = null, downloads = null, user = null, usuario = "joao", persiste = false;
 let app = null, atual = {caminho: "/", q: {}}, marco = null;
@@ -163,7 +163,7 @@ function mostrar(html) {
   const b = $("baixarRel");
   if (b) {
     const mes = (atual.caminho.match(/^\/meses\/(\d{4}-\d{2})/) || [])[1];
-    if (downloads) b.addEventListener("click", () => mes ? baixar(`paymatch-${mes}.html`, avulso("Conciliação de " + mes, app.relatorio(app.resMes(mes), "Vendas pagas no mês")))
+    if (downloads) b.addEventListener("click", () => mes ? baixar(`paymatch-${mes}.html`, avulso("Conciliação de " + mes + " · " + app.nomeEmpresa(), app.relatorio(app.resMes(mes), "Vendas pagas no mês")))
       : baixar("paymatch-relatorio.html", relatorioAvulso()));
     else b.remove();
   }
@@ -175,7 +175,7 @@ function avulso(titulo, corpo) {
     "<title>PayMatch – " + titulo + "</title><style>" + $("pmcss").textContent + "</style></head><body>" +
     app.pagina(titulo, corpo, "").replace(/<nav>.*?<\/nav>/s, "") + "</body></html>";
 }
-const relatorioAvulso = () => avulso("Relatório de conciliação", app.relatorio());
+const relatorioAvulso = () => avulso("Relatório de conciliação · " + app.nomeEmpresa(), app.relatorio());
 async function baixar(nome, dados) {
   try { await downloads.save({filename: nome, data: dados}); }
   catch (e) { if (e.code !== "declined") aviso("Não foi possível baixar o arquivo (" + (e.code || e.message) + ")."); }
@@ -200,6 +200,7 @@ async function ir(metodo, caminho, q = {}, form = {}) {
 // fechamento do mês: a cópia do relatório fica como anexo; o resumo fica no banco de documentos
 const guardados = new Map();
 async function rotaMes(metodo, caminho) {
+  if (app.empresa === null) return null;
   let m = caminho.match(/^\/meses\/(\d{4}-\d{2})\/fechar$/);
   if (m && metodo === "POST") {
     const mes = m[1];
@@ -208,7 +209,7 @@ async function rotaMes(metodo, caminho) {
       const html = app.relatorio(app.resMes(mes), "Vendas pagas no mês");
       const a = await assets.upload(new Blob([html], {type: "text/html"}));
       const doc = app.fechar(mes, usuario, a.id);
-      await db.doc("fechamentos/" + mes).set(doc);
+      await db.doc("fechamentos/" + app.chaveFech(mes)).set(doc);
       guardados.set(a.id, html);
       await salvarMudancas();
       return app.mesPagina(mes, `<div class='msg'>Mês fechado. A cópia do relatório de ${mes.slice(5)}/${mes.slice(0, 4)} ficou guardada e pode ser consultada em Meses.</div>`);
@@ -329,7 +330,7 @@ async function iniciar() {
 
   app = new PMPlataforma.App(lido.config || {});
   app.banco.restaurar(lido.est);
-  for (const f of lido.fechamentos || []) app.fechamentos.set(f.mes, f);
+  for (const f of lido.fechamentos || []) app.fechamentos.set(`${f.empresa || "grupo"}_${f.mes}`, f);
   const n = lido.arquivos.length;
   let k = 0;
   for (const a of lido.arquivos) {
@@ -367,7 +368,7 @@ async function iniciar() {
   clearInterval(relogio);
   $("carga").remove();
   $("app").hidden = false;
-  await ir("GET", "/");
+  await ir("GET", "/entrar");
 }
 iniciar().catch(falha);
 }

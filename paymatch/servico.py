@@ -20,6 +20,17 @@ LEITORES = {"stone": importar_stone, "cielo": importar_cielo, "ofx": importar_of
             "cielo_recebiveis": importar_recebiveis_cielo}
 
 
+def completar_estabelecimento(registros: list) -> list:
+    """O Pix da Stone vem sem Stonecode. Se o arquivo inteiro é de um só estabelecimento, usa o dele."""
+    codigos = {getattr(r, "estabelecimento", "") for r in registros} - {"", None}
+    if len(codigos) == 1:
+        (codigo,) = codigos
+        for r in registros:
+            if hasattr(r, "estabelecimento") and not r.estabelecimento:
+                r.estabelecimento = codigo
+    return registros
+
+
 def importar(banco: Banco, nome: str, conteudo: bytes, usuario: str = "") -> dict:
     nome = Path(nome).name
     existente = banco.ja_importado(conteudo)
@@ -33,7 +44,7 @@ def importar(banco: Banco, nome: str, conteudo: bytes, usuario: str = "") -> dic
         if tipo is None:
             return {"arquivo": nome, "status": "erro", "mensagem": "formato não reconhecido"}
         try:
-            registros = LEITORES[tipo](p)
+            registros = completar_estabelecimento(LEITORES[tipo](p))
         except Exception as exc:  # arquivo corrompido ou layout novo: avisa sem derrubar a importação
             return {"arquivo": nome, "status": "erro", "mensagem": str(exc)}
     lidos, novos = banco.registrar_arquivo(nome, tipo, conteudo, registros, usuario)

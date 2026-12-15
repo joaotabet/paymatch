@@ -189,7 +189,7 @@ function taxaDeConfig(t) { // mesmo formato do config.toml: parcelas "2-5", taxa
 }
 class Config {
   constructor(o = {}) {
-    this.empresas = (o.empresas || []).map(e => ({cnpj: soDigitos(e.cnpj), nome: e.nome || soDigitos(e.cnpj),
+    this.empresas = (o.empresas || []).filter(e => soDigitos(e.cnpj || "")).map(e => ({cnpj: soDigitos(e.cnpj), nome: e.nome || soDigitos(e.cnpj),
       estabelecimentos: {stone: new Set((e.stone || []).map(soDigitos)), cielo: new Set((e.cielo || []).map(soDigitos)),
         fitcard: new Set((e.fitcard || []).map(soDigitos))}, contas: new Set((e.contas || []).map(String))}));
     this.taxas = (o.taxas || []).map(t => t instanceof Taxa ? t : taxaDeConfig(t));

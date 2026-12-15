@@ -19,7 +19,7 @@ from pathlib import Path
 from .cli import detectar
 from .db import Banco
 from .models import CreditoBancario, PagamentoAdquirente, Venda
-from .servico import LEITORES
+from .servico import LEITORES, completar_estabelecimento
 
 # Muda quando um leitor de arquivo muda: registros salvos com outra versão são relidos do original.
 VERSAO_LEITORES = "2026-12-15"
@@ -91,7 +91,7 @@ def ler_arquivo(nome: str, conteudo: bytes) -> dict:
         if tipo is None:
             return {"arquivo": nome, "sha": sha, "status": "erro", "mensagem": "formato não reconhecido"}
         try:
-            registros = LEITORES[tipo](p)
+            registros = completar_estabelecimento(LEITORES[tipo](p))
         except Exception as exc:
             return {"arquivo": nome, "sha": sha, "status": "erro", "mensagem": str(exc)}
     return {"arquivo": nome, "sha": sha, "status": "ok", "tipo": tipo, "registros": registros}
