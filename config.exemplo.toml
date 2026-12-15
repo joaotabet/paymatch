@@ -1,0 +1,85 @@
+# Cadastro do PayMatch (dados fictícios do exemplo)
+[conciliacao]
+tolerancia_taxa = 0.01       # R$ de diferença aceita por venda
+tolerancia_deposito = 0.05   # R$ de diferença aceita por depósito
+dias_busca_deposito = 3      # dias úteis de atraso em que ainda procuramos o crédito
+
+[[empresas]]
+cnpj = "11222333000181"
+nome = "Posto Avenida"
+stone = ["128734561"]
+cielo = ["1020304050"]
+contas = ["0912/456781"]   # itau
+
+[[empresas]]
+cnpj = "11222333000262"
+nome = "Posto Rodovia"
+stone = ["128734562"]
+cielo = ["1020304051"]
+contas = ["0912/456799"]   # itau
+
+[[empresas]]
+cnpj = "44555666000110"
+nome = "Posto Centro"
+stone = ["209876543"]
+cielo = ["1098765432"]
+contas = ["3321/0087654"]   # bradesco
+
+# Taxas contratadas. produto: debito | credito | pix | voucher ; bandeira e cnpj opcionais
+# parcelas: "1", "2-6", "7-12" ; prazo_tipo: uteis | corridos (por parcela)
+
+[[taxas]]
+adquirente = "stone"
+produto = "debito"
+parcelas = "1"
+taxa = 0.99
+prazo = 1
+prazo_tipo = "uteis"
+
+[[taxas]]
+adquirente = "stone"
+produto = "credito"
+parcelas = "1"
+taxa = 1.99
+prazo = 30
+prazo_tipo = "corridos"
+
+[[taxas]]
+adquirente = "stone"
+produto = "credito"
+parcelas = "2-6"
+taxa = 2.49
+prazo = 30
+prazo_tipo = "corridos"
+
+[[taxas]]
+adquirente = "stone"
+produto = "pix"
+parcelas = "1"
+taxa = 0.50
+prazo = 0
+prazo_tipo = "uteis"
+
+[[taxas]]
+adquirente = "cielo"
+produto = "debito"
+parcelas = "1"
+taxa = 1.05
+prazo = 1
+prazo_tipo = "uteis"
+
+[[taxas]]
+adquirente = "cielo"
+produto = "credito"
+parcelas = "1"
+taxa = 2.09
+prazo = 30
+prazo_tipo = "corridos"
+
+[[taxas]]
+adquirente = "cielo"
+produto = "credito"
+parcelas = "2-6"
+taxa = 2.59
+prazo = 30
+prazo_tipo = "corridos"

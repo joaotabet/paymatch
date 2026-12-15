@@ -1,0 +1,110 @@
+# PayMatch
+
+Conciliação de vendas de cartão com o extrato bancário. Esta primeira versão
+cruza os relatórios de vendas da **Stone** e da **Cielo** com os extratos **OFX
+do Itaú e do Bradesco** e aponta:
+
+| Ocorrência | O que significa |
+|---|---|
+| Taxa acima da contratada | a adquirente descontou mais do que a taxa cadastrada (por produto, bandeira, parcelas e vigência) |
+| Prazo acima do contratado | a data prevista de pagamento é depois do prazo contratado (D+N úteis ou corridos) |
+| Depósito não encontrado | o líquido do dia não caiu em nenhuma conta |
+| Depósito a menor / a maior | caiu um crédito da adquirente na data, mas com valor diferente (aluguel de POS, chargeback, ajuste) |
+| Depósito atrasado | o valor certo caiu depois da data prevista |
+| Crédito sem venda correspondente | crédito da adquirente no banco sem venda nos arquivos (antecipação, outro período) |
+| Cancelamento ou chargeback | estorno descontado dos repasses |
+| Venda duplicada | a mesma venda aparece duas vezes |
+| Líquido incoerente | bruto − taxa ≠ líquido no próprio arquivo |
+| Estabelecimento sem cadastro / Taxa não cadastrada | falta cadastro para auditar |
+
+Não precisa instalar nada além do Python 3.11 ou mais novo.
+
+## Uso rápido
+
+```bash
+# 1. dados fictícios (3 postos, ~600 vendas/dia, com erros plantados)
+python -m paymatch exemplo dados/
+
+# 2. interface web em http://127.0.0.1:8000
+python -m paymatch web -c dados/config.toml
+#    Painel → "Importar arquivos" → selecione os CSV e OFX da pasta dados/
+
+# ou, sem interface, um relatório HTML + CSV:
+python -m paymatch conciliar dados/ -c dados/config.toml -o saida/
+```
+
+Para os dados reais, copie `config.exemplo.toml`, troque os CNPJs, Stonecodes,
+números de estabelecimento da Cielo, contas bancárias e as taxas contratadas.
+
+## Interface web
+
+- **Painel**: % conciliado automaticamente (em quantidade e em valor), valor em
+  divergência, idade da exceção mais antiga, valor recuperado, recebimentos por
+  empresa e adquirente.
+- **Exceções**: fila por tipo, empresa e status. Cada exceção pode ser marcada
+  como *Em contestação*, *Resolvida*, *Valor recuperado* ou *Sem ação*, com nota.
+  O sistema nunca marca nada como resolvido sozinho, a não ser quando a
+  própria reconciliação deixa de encontrar o problema (ex.: o depósito chegou
+  depois), e isso fica registrado.
+- **Recebimentos**: dia a dia, com os créditos bancários casados.
+- **Arquivos**: cada arquivo importado com SHA-256. Reimportar o mesmo arquivo
+  ou exportações com períodos sobrepostos não duplica vendas.
+- **Auditoria**: toda importação e mudança de status, com botão *Desfazer*.
+- **Relatório**: versão para imprimir ou mandar por e-mail.
+
+Para exigir login: `PAYMATCH_USUARIOS="joao:senha1,ana:senha2" python -m paymatch web ...`.
+Por padrão o servidor só escuta em `127.0.0.1`.
+
+## Como a conciliação funciona
+
+1. **Auditoria de cada venda**: a taxa cobrada é comparada à taxa contratada
+   vigente na data da venda (a regra mais específica vence), e a data prevista
+   de pagamento ao prazo contratado, com calendário de dias úteis e feriados
+   nacionais.
+2. **Recebimentos**: o líquido é somado por adquirente, CNPJ e data de
+   pagamento. Os créditos do extrato são identificados pela descrição (STONE,
+   CIELO) e pela conta cadastrada da empresa. O casamento é feito em passadas
+   determinísticas, da mais estrita para a mais solta:
+   1. um crédito com o total do dia, na mesma data;
+   2. vários créditos, um por bandeira/produto (a Cielo paga assim);
+   3. as mesmas regras aceitando até `dias_busca_deposito` dias úteis de atraso;
+   4. o que sobra: as partes que batem são casadas e o resto é comparado ao
+      crédito mais próximo, virando *Depósito a menor/maior*;
+   5. nada encontrado: *Depósito não encontrado*.
+
+Valores são `Decimal` no motor e centavos inteiros no banco (SQLite). O número
+do cartão é guardado só com BIN e final (`516230******1234`).
+
+## Layouts suportados
+
+Os importadores procuram o cabeçalho em qualquer linha do arquivo e casam as
+colunas por apelidos (`paymatch/importers/stone.py` e `cielo.py`), então
+pequenas mudanças de nome de coluna se resolvem acrescentando um apelido.
+
+- **Stone**: relatório de vendas do portal (CSV). Colunas usadas: Stonecode,
+  data da venda, bandeira, produto, Stone ID, parcelas, valor bruto, valor
+  líquido, desconto de MDR, data de vencimento.
+- **Cielo**: relatório de vendas do portal (CSV). Colunas usadas: estabelecimento,
+  data da venda, data prevista de pagamento, bandeira, forma de pagamento,
+  parcelas, valor bruto, taxas/tarifas, valor líquido, NSU/DOC, autorização, TID.
+- **OFX** 1.x (SGML) e 2.x (XML) de qualquer banco; Itaú (341) e Bradesco (237)
+  são reconhecidos pelo código.
+
+## Próximos passos
+
+- Ajustar os importadores aos arquivos reais de Stone, Cielo, Itaú e Bradesco.
+- Importar também o arquivo de **pagamentos/recebíveis** das adquirentes e
+  montar cada depósito pelos identificadores de pagamento (explica aluguel de
+  POS, chargeback e antecipação na hora, em vez de só apontar a diferença).
+- EDI Cielo (layout v15) e conciliação Stone via API, para não depender de
+  download manual.
+- Fitcard.
+- Fase 2: cruzamento com as vendas do PDV LBC.
+- Hospedagem, usuários com perfis e cadastro de taxas pela tela.
+
+## Desenvolvimento
+
+```bash
+pip install pytest
+python -m pytest
+```

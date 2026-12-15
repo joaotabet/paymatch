@@ -7,6 +7,7 @@ pagamento e procura o crédito correspondente no extrato bancário.
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
@@ -48,6 +49,18 @@ class Ocorrencia:
     descricao: str
     diferenca: Decimal = Decimal("0")   # impacto financeiro (positivo = prejuízo)
     referencia: str = ""
+
+    @property
+    def chave(self) -> str:
+        """Identidade estável da ocorrência entre reconciliações (para a fila de exceções)."""
+        if self.tipo in (SEM_EMPRESA, CREDITO_SEM_VENDA, SEM_TAXA):
+            ident = self.descricao.split(" sem ")[0] if self.tipo != SEM_TAXA else \
+                self.descricao.split(" venda(s) ", 1)[-1]
+        else:
+            ident = " · ".join(p for p in self.referencia.split(" · ")
+                               if not re.search(r"\.(csv|txt|ofx):", p, re.I))
+        d = self.data.isoformat() if self.data else ""
+        return f"{self.tipo}|{self.adquirente}|{self.cnpj}|{d}|{ident}"
 
 
 @dataclass

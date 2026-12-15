@@ -75,6 +75,12 @@ def main(argv=None) -> int:
     web = sub.add_parser("web", help="abre a interface no navegador")
     web.add_argument("-c", "--config", required=True)
     web.add_argument("--porta", type=int, default=8000)
+    web.add_argument("--banco", default="paymatch.db", help="arquivo SQLite")
+    web.add_argument("--host", default="127.0.0.1")
+    imp = sub.add_parser("importar", help="importa arquivos para o banco e reconcilia")
+    imp.add_argument("entradas", nargs="+")
+    imp.add_argument("-c", "--config", required=True)
+    imp.add_argument("--banco", default="paymatch.db")
     a = ap.parse_args(argv)
 
     if a.cmd == "exemplo":
@@ -84,7 +90,19 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "web":
         from .web import servir
-        servir(a.config, a.porta)
+        servir(a.config, a.porta, a.banco, a.host)
+        return 0
+    if a.cmd == "importar":
+        from .db import Banco
+        from .servico import importar, reconciliar
+        banco = Banco(a.banco)
+        for p in _arquivos(a.entradas):
+            if p.resolve() == Path(a.config).resolve():
+                continue
+            r = importar(banco, p.name, p.read_bytes(), "cli")
+            print(f"{r['arquivo']}: {r['mensagem']}")
+        _, sync = reconciliar(banco, carregar_config(a.config))
+        print(f"exceções: {sync['novas']} novas, {sync['resolvidas_auto']} resolvidas automaticamente")
         return 0
 
     cfg = carregar_config(a.config)
