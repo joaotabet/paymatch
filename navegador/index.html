@@ -35,16 +35,86 @@ body{margin:0;background:#f4f7fb;color:#13203a;font:15px/1.5 Inter,system-ui,san
 <div id="aviso"></div>
 <div id="app" hidden></div>
 <div id="ocupado"><div id="ocupadoMsg">Processando…</div></div>
-<script src="https://cdn.jsdelivr.net/pyodide/v0.29.5/full/pyodide.js"></script>
 <script>
 {
 const PYO = "https://cdn.jsdelivr.net/pyodide/v0.29.5/full/";
 const $ = id => document.getElementById(id);
-let py, ses, db = null, assets = null, downloads = null, usuario = "joao";
+let db = null, assets = null, downloads = null, user = null, usuario = "joao", versaoLeitores = "";
+let worker, seq = 0;
+const pendentes = new Map();
+
+// o Python roda num processo separado (Web Worker) para a tela nunca travar
+const CODIGO_WORKER = `
+importScripts("${PYO}pyodide.js");
+let py, ses;
+const avisar = (t, pct) => postMessage({etapa: t, pct});
+onmessage = async (ev) => {
+  const {id, m, a} = ev.data;
+  try {
+    let r;
+    if (m === "__init") {
+      py = await loadPyodide({indexURL: "${PYO}"});
+      avisar("Carregando o banco de dados…", 30);
+      await py.loadPackage("sqlite3");
+      avisar("Preparando o PayMatch…", 40);
+      py.globals.set("_pacote", a[0]);
+      py.runPython(\`
+import base64, json, sys
+from pathlib import Path
+for _c, _t in json.loads(_pacote).items():
+    _p = Path("/pm") / _c
+    _p.parent.mkdir(parents=True, exist_ok=True)
+    if _t.startswith("b64:"):
+        _p.write_bytes(base64.b64decode(_t[4:]))
+    else:
+        _p.write_text(_t, encoding="utf-8")
+del _pacote
+sys.path.insert(0, "/pm")
+\`);
+      const mod = py.pyimport("paymatch.navegador");
+      ses = mod.Sessao();
+      r = mod.VERSAO_LEITORES;
+    } else if (m === "ler") {
+      const pb = py.toPy(a[1]);
+      try { r = ses.ler(a[0], pb); } finally { pb.destroy(); }
+    } else {
+      r = ses[m](...a);
+    }
+    if (r && typeof r === "object" && r.destroy) { const x = r.toJs ? r.toJs() : String(r); r.destroy(); r = x; }
+    postMessage({id, r: r === undefined ? null : r});
+  } catch (e) {
+    postMessage({id, erro: String((e && e.message) || e).slice(-1500)});
+  }
+};`;
+
+function chamar(m, a) {
+  return new Promise((ok, falhou) => {
+    const id = ++seq;
+    pendentes.set(id, {ok, falhou});
+    const transf = a.filter(x => x instanceof Uint8Array).map(x => x.buffer);
+    worker.postMessage({id, m, a}, transf);
+  });
+}
+const ses = new Proxy({}, {get: (_, m) => (...a) => chamar(m, a)});
+
+function iniciarMotor(pacote) {
+  const url = URL.createObjectURL(new Blob([CODIGO_WORKER], {type: "text/javascript"}));
+  worker = new Worker(url);
+  worker.onmessage = (ev) => {
+    const d = ev.data;
+    if (d.etapa) return etapa(d.etapa, d.pct);
+    const p = pendentes.get(d.id); if (!p) return;
+    pendentes.delete(d.id);
+    d.erro ? p.falhou(new Error(d.erro)) : p.ok(d.r);
+  };
+  worker.onerror = (ev) => { const e = new Error("o motor parou: " + (ev.message || "erro desconhecido")); for (const p of pendentes.values()) p.falhou(e); pendentes.clear(); };
+  return chamar("__init", [pacote]);
+}
 let atual = {caminho: "/", q: {}};
 let persiste = false;
 
-const etapa = (t, pct) => { $("etapa").textContent = t; if (pct != null) $("prog").style.width = pct + "%"; };
+const t0 = Date.now();
+const etapa = (t, pct) => { const el = $("etapa"); if (!el) return; el.textContent = t + "  (" + Math.round((Date.now() - t0) / 1000) + " s)"; if (pct != null) $("prog").style.width = pct + "%"; };
 const ocupado = (t) => { $("ocupadoMsg").textContent = t || "Processando…"; $("ocupado").style.display = t === false ? "none" : "grid"; };
 const aviso = (t) => { const a = $("aviso"); a.textContent = t || ""; a.style.display = t ? "block" : "none"; };
 function falha(e) {
@@ -54,10 +124,13 @@ function falha(e) {
 }
 
 async function cap(nome) {
-  try { if (!window.claude || !window.claude.use) return null; return await window.claude.use(nome); }
-  catch (e) { return null; }
+  // a plataforma pode demorar a responder; depois de 20 s seguimos sem o recurso
+  try {
+    if (!window.claude || !window.claude.use) return null;
+    return await Promise.race([window.claude.use(nome), new Promise(r => setTimeout(() => r(null), 20000))]);
+  } catch (e) { return null; }
 }
-const comPrazo = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error("tempo esgotado")), ms))]);
+const comPrazo = (p, ms, oque) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error("demorou demais para " + (oque || "responder"))), ms))]);
 
 // ---------------- persistência ----------------
 async function lerEstado() {
@@ -77,7 +150,7 @@ async function lerEstado() {
 }
 
 async function salvarMudancas() {
-  const m = JSON.parse(ses.mudancas());
+  const m = JSON.parse(await ses.mudancas());
   if (!persiste) return;
   try {
     const meses = {};
@@ -136,10 +209,10 @@ async function ir(metodo, caminho, q = {}, form = {}) {
   ocupado(metodo === "POST" ? "Salvando e conciliando…" : "Carregando…");
   try {
     const referer = atual.caminho + (Object.keys(atual.q).length ? "?" + new URLSearchParams(atual.q) : "");
-    const r = JSON.parse(ses.requisicao(metodo, caminho, JSON.stringify(q), JSON.stringify(form), usuario, referer));
+    const r = JSON.parse(await ses.requisicao(metodo, caminho, JSON.stringify(q), JSON.stringify(form), usuario, referer));
     if (metodo === "POST") await salvarMudancas();
     if (caminho === "/cadastro" && metodo === "POST" && persiste) {
-      try { await db.doc("config/principal").set({toml: ses.config_atual()}); }
+      try { await db.doc("config/principal").set({toml: await ses.config_atual()}); }
       catch (e) { aviso("Atenção: o cadastro de empresas não foi salvo (" + (e.code || e.message) + ")."); }
     }
     if (r.redirecionar) {
@@ -161,9 +234,7 @@ async function importar(files) {
     ocupado(`Lendo ${file.name} (${i} de ${files.length})…`);
     await new Promise(r => setTimeout(r, 30));
     const buf = new Uint8Array(await file.arrayBuffer());
-    const pyBuf = py.toPy(buf);
-    let r;
-    try { r = JSON.parse(ses.ler(file.name, pyBuf)); } finally { pyBuf.destroy(); }
+    const r = JSON.parse(await ses.ler(file.name, buf.slice()));
     if (r.status === "ok") {
       let salvo = false;
       if (persiste && assets) {
@@ -171,7 +242,7 @@ async function importar(files) {
         try { await guardarArquivo(buf, file, r); salvo = true; }
         catch (e) { console.error(e); r.aviso = e.code || e.message; }
       }
-      r.mensagem = ses.gravar_novo(r.arquivo, r.tipo, r.sha, r.registros_json, usuario) +
+      r.mensagem = (await ses.gravar_novo(r.arquivo, r.tipo, r.sha, r.registros_json, usuario)) +
         (salvo ? "" : (persiste ? ` (atenção: não ficou guardado: ${r.aviso})` : " (só nesta sessão)"));
       delete r.registros_json;
     }
@@ -179,7 +250,7 @@ async function importar(files) {
   }
   ocupado("Conciliando…");
   await new Promise(r => setTimeout(r, 30));
-  const html = ses.painel_importacao(JSON.stringify(resultados));
+  const html = await ses.painel_importacao(JSON.stringify(resultados));
   await salvarMudancas();
   atual = {caminho: "/", q: {}};
   mostrar(html);
@@ -224,31 +295,12 @@ $("app").addEventListener("change", ev => {
 
 // ---------------- início ----------------
 async function iniciar() {
-  etapa("Carregando o motor de conciliação…", 8);
-  py = await loadPyodide({indexURL: PYO});
-  etapa("Carregando o banco de dados…", 30);
-  await py.loadPackage("sqlite3");
-  etapa("Carregando o PayMatch…", 40);
-  const pacote = await (await fetch("paymatch.json")).json();
-  py.globals.set("_pacote", py.toPy(pacote));
-  py.runPython(`
-import base64, sys
-from pathlib import Path
-for _c, _t in _pacote.items():
-    _p = Path("/pm") / _c
-    _p.parent.mkdir(parents=True, exist_ok=True)
-    if _t.startswith("b64:"):
-        _p.write_bytes(base64.b64decode(_t[4:]))
-    else:
-        _p.write_text(_t, encoding="utf-8")
-del _pacote
-sys.path.insert(0, "/pm")
-`);
-  ses = py.pyimport("paymatch.navegador").Sessao();
-
+  etapa("Carregando o PayMatch…", 5);
+  const pacote = await comPrazo((await fetch("paymatch.json")).text(), 60000, "baixar o PayMatch");
+  etapa("Carregando o motor de conciliação…", 10);
+  versaoLeitores = await comPrazo(iniciarMotor(pacote), 180000, "carregar o motor de conciliação");
   etapa("Conectando ao armazenamento…", 48);
-  [db, assets, downloads] = await Promise.all([cap("db"), cap("assets"), cap("downloads")]);
-  const user = await cap("user");
+  [db, assets, downloads, user] = await Promise.all([cap("db"), cap("assets"), cap("downloads"), cap("user")]);
   try { if (user && !(await user.isOwner())) usuario = "colaborador"; } catch (e) {}
 
   let lido = {est: {taxas: null, excecoes: [], auditoria: []}, config: "", arquivos: []};
@@ -260,7 +312,7 @@ sys.path.insert(0, "/pm")
   }
   if (persiste && !assets) aviso("Você pode consultar e tratar exceções, mas só quem edita a plataforma pode enviar arquivos que fiquem guardados.");
 
-  ses.iniciar(lido.config, JSON.stringify(lido.est), new Date().getTimezoneOffset());
+  await ses.iniciar(lido.config, JSON.stringify(lido.est), new Date().getTimezoneOffset());
   const n = lido.arquivos.length;
   let k = 0;
   for (const a of lido.arquivos) {
@@ -268,12 +320,10 @@ sys.path.insert(0, "/pm")
     etapa(`Carregando ${a.nome} (${k} de ${n})…`, 50 + Math.round(40 * k / Math.max(n, 1)));
     try {
       let texto;
-      const versaoAtual = py.pyimport("paymatch.navegador").VERSAO_LEITORES;
-      if (a.versao !== versaoAtual && a.original) {
+      if (a.versao !== versaoLeitores && a.original) {
         // leitor mudou: relê o arquivo original e guarda os registros novos
         const orig = new Uint8Array(await (await fetch("/_blob/" + a.original)).arrayBuffer());
-        const pb = py.toPy(orig);
-        let r; try { r = JSON.parse(ses.ler(a.nome, pb)); } finally { pb.destroy(); }
+        const r = JSON.parse(await ses.ler(a.nome, orig));
         if (r.status !== "ok") throw new Error(r.mensagem);
         texto = r.registros_json;
         if (assets) {
@@ -286,7 +336,7 @@ sys.path.insert(0, "/pm")
       } else {
         texto = await (await fetch("/_blob/" + a.registros)).text();
       }
-      ses.gravar_salvo(a.nome, a.tipo, a.sha, texto, a.quando, a.usuario || "");
+      await ses.gravar_salvo(a.nome, a.tipo, a.sha, texto, a.quando, a.usuario || "");
     } catch (e) {
       console.error(e);
       aviso(`Não consegui carregar ${a.nome}: ${e.message}`);
@@ -295,10 +345,10 @@ sys.path.insert(0, "/pm")
   }
   etapa("Conciliando…", 94);
   await new Promise(r => setTimeout(r, 30));
-  ses.abrir();
+  await ses.abrir();
   await salvarMudancas();
   if (persiste && !lido.config) {
-    try { await db.doc("config/principal").set({toml: ses.config_atual()}); } catch (e) {}
+    try { await db.doc("config/principal").set({toml: await ses.config_atual()}); } catch (e) {}
   }
   etapa("Pronto", 100);
   $("carga").remove();
