@@ -75,6 +75,26 @@ Por padrão o servidor só escuta em `127.0.0.1`.
 Valores são `Decimal` no motor e centavos inteiros no banco (SQLite). O número
 do cartão é guardado só com BIN e final (`516230******1234`).
 
+## Etapas com os arquivos da Stone
+
+Com o **comprovante de pagamento** da Stone, cada depósito é tratado como um
+lote identificado (modelo de *payout*):
+
+1. **Vendas → repasses**: a soma do líquido das vendas de cada bandeira e
+   modalidade tem de bater com o repasse programado para a data prevista no
+   contrato. Só comparamos datas em que todas as vendas que compõem o repasse
+   estão nos arquivos importados.
+2. **Repasses → banco**: cada repasse tem de cair, pelo valor exato, na conta
+   informada pela Stone, na data de pagamento.
+3. **Pix da maquininha**: cada venda Pix cai sozinha na conta Stone pelo valor
+   bruto, com a tarifa debitada logo em seguida. O PayMatch casa venda a venda e
+   confere a tarifa. Sem o relatório de vendas do período, confere a tarifa de
+   cada Pix contra a taxa contratada.
+
+Arquivos reais validados (out/nov 2026): relatório de vendas da Stone (CSV),
+comprovante de pagamento (o ".xls" do portal, que é um CSV), extrato da conta
+Stone (PDF) e extratos do Itaú e do Bradesco (PDF).
+
 ## Layouts suportados
 
 Os importadores procuram o cabeçalho em qualquer linha do arquivo e casam as

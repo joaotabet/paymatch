@@ -10,50 +10,60 @@ import sys
 from pathlib import Path
 
 from .config import carregar_config
-from .importers import importar_cielo, importar_extrato_pdf, importar_ofx, importar_stone
 from .motor import conciliar
 from .relatorio import gerar_html, salvar_csv
 from .util import brl, ler_texto, normalizar
 
 
 def detectar(arquivo: Path) -> str | None:
-    """Descobre de qual fonte é o arquivo pelo nome e pelo conteúdo."""
+    """Descobre de qual fonte é o arquivo pelo conteúdo (o nome só desempata)."""
     nome = arquivo.name.lower()
-    if arquivo.suffix.lower() == ".ofx":
+    suf = arquivo.suffix.lower()
+    if suf == ".ofx":
         return "ofx"
-    if arquivo.suffix.lower() == ".pdf":
-        return "pdf"
-    if arquivo.suffix.lower() not in (".csv", ".txt"):
+    if suf == ".pdf":
+        from .importers.conta_stone import eh_conta_stone
+        from .importers.extrato_pdf import texto_pdf
+        try:
+            primeira = texto_pdf(arquivo, max_paginas=1)[0] if arquivo.stat().st_size else ""
+        except Exception:
+            return None
+        return "conta_stone" if eh_conta_stone(primeira) else "pdf"
+    if suf not in (".csv", ".txt", ".xls"):
         return None
-    if "stone" in nome:
-        return "stone"
-    if "cielo" in nome:
-        return "cielo"
-    cabeca = normalizar(ler_texto(arquivo)[:3000])
-    if "<ofx>" in ler_texto(arquivo)[:3000].lower():
+    bruto = ler_texto(arquivo)[:3000]
+    cabeca = normalizar(bruto)
+    if "<ofx>" in bruto.lower():
         return "ofx"
+    if "identificador rastreavel do pagamento" in cabeca:
+        return "stone_pagamentos"
     if "stonecode" in cabeca or "stone id" in cabeca:
         return "stone"
     if "cielo" in cabeca or "tid" in cabeca.split():
+        return "cielo"
+    if "stone" in nome:
+        return "stone"
+    if "cielo" in nome:
         return "cielo"
     return None
 
 
 def carregar_pasta(arquivos: list[Path]):
-    vendas, creditos, ignorados = [], [], []
+    from .servico import LEITORES
+    vendas, creditos, pagamentos, ignorados = [], [], [], []
     for a in arquivos:
         tipo = detectar(a)
-        if tipo == "stone":
-            vendas += importar_stone(a)
-        elif tipo == "cielo":
-            vendas += importar_cielo(a)
-        elif tipo == "ofx":
-            creditos += importar_ofx(a)
-        elif tipo == "pdf":
-            creditos += importar_extrato_pdf(a)
-        else:
+        if tipo is None:
             ignorados.append(a)
-    return vendas, creditos, ignorados
+            continue
+        regs = LEITORES[tipo](a)
+        if tipo in ("stone", "cielo"):
+            vendas += regs
+        elif tipo == "stone_pagamentos":
+            pagamentos += regs
+        else:
+            creditos += regs
+    return vendas, creditos, pagamentos, ignorados
 
 
 def _arquivos(entradas: list[str]) -> list[Path]:
@@ -110,11 +120,11 @@ def main(argv=None) -> int:
         return 0
 
     cfg = carregar_config(a.config)
-    vendas, creditos, ignorados = carregar_pasta(
+    vendas, creditos, pagamentos, ignorados = carregar_pasta(
         [p for p in _arquivos(a.entradas) if p.resolve() != Path(a.config).resolve()])
     for i in ignorados:
         print(f"aviso: {i} não reconhecido, ignorado", file=sys.stderr)
-    res = conciliar(vendas, creditos, cfg)
+    res = conciliar(vendas, creditos, cfg, pagamentos)
     saida = Path(a.saida)
     saida.mkdir(parents=True, exist_ok=True)
     (saida / "relatorio.html").write_text(gerar_html(res), encoding="utf-8")

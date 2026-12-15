@@ -76,9 +76,9 @@ def gerar(pasta: str | Path, inicio: date = date(2026, 11, 30), dias: int = 7,
         for i in range(vendas_dia):
             cnpj, nome, sc, ec, banco, ag, ct = EMPRESAS[i % 3]
             adq = "stone" if rnd.random() < 0.6 else "cielo"
-            produto = rnd.choices(["debito", "credito", "pix"], [45, 45, 10])[0]
-            if adq == "cielo" and produto == "pix":
-                produto = "debito"
+            # Pix da maquininha cai venda a venda na conta Stone (não no banco); o exemplo
+            # fica só com cartões, e o Pix tem teste próprio
+            produto = rnd.choices(["debito", "credito"], [50, 50])[0]
             parcelas = 3 if produto == "credito" and rnd.random() < 0.03 else 1
             bandeira = "Pix" if produto == "pix" else rnd.choices(
                 ["Mastercard", "Visa", "Elo"], [45, 40, 15])[0]

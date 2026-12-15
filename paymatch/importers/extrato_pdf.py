@@ -49,7 +49,7 @@ class ExtratoInvalido(ValueError):
     pass
 
 
-def texto_pdf(caminho: Path) -> list[str]:
+def texto_pdf(caminho: Path, max_paginas: int | None = None) -> list[str]:
     try:
         from pypdf import PdfReader
     except ImportError as exc:  # pragma: no cover
@@ -57,7 +57,8 @@ def texto_pdf(caminho: Path) -> list[str]:
     import logging
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     leitor = PdfReader(str(caminho))
-    return [p.extract_text(extraction_mode="layout") or "" for p in leitor.pages]
+    paginas = leitor.pages if max_paginas is None else leitor.pages[:max_paginas]
+    return [p.extract_text(extraction_mode="layout") or "" for p in paginas]
 
 
 def _limpar(texto: str) -> str:

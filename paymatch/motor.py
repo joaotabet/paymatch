@@ -15,7 +15,7 @@ from decimal import Decimal
 
 from .calendario import dias_uteis_entre, somar_dias_uteis
 from .config import Config
-from .models import CreditoBancario, Venda
+from .models import CreditoBancario, PagamentoAdquirente, Venda
 from .util import CENTAVO, brl
 
 # Tipos de ocorrência
@@ -30,6 +30,9 @@ DEPOSITO_ATRASADO = "Depósito atrasado"
 NAO_ENCONTRADO = "Depósito não encontrado"
 CREDITO_SEM_VENDA = "Crédito sem venda correspondente"
 ESTORNO = "Cancelamento ou chargeback"
+REPASSE_DIFERENTE = "Repasse diferente das vendas"
+REPASSE_FALTANDO = "Vendas sem repasse programado"
+PIX_NAO_ENCONTRADO = "Pix não encontrado na conta"
 DUPLICADA = "Venda duplicada"
 
 # Status de um recebimento
@@ -74,6 +77,7 @@ class Recebimento:
     data_deposito: date | None = None
     status: str = NAO_ENC
     creditos: list[CreditoBancario] = field(default_factory=list)
+    pagamento: PagamentoAdquirente | None = None
 
     @property
     def diferenca(self) -> Decimal:
@@ -87,6 +91,8 @@ class Resultado:
     recebimentos: list[Recebimento]
     ocorrencias: list[Ocorrencia]
     nomes: dict[str, str]
+
+    pagamentos: list = field(default_factory=list)
 
     def resumo(self) -> dict:
         por_tipo: dict[str, list] = defaultdict(lambda: [0, Decimal("0")])
@@ -115,7 +121,8 @@ def _contar(itens):
     return dict(c)
 
 
-def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config) -> Resultado:
+def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config,
+              pagamentos: list[PagamentoAdquirente] | None = None) -> Resultado:
     ocorrencias: list[Ocorrencia] = []
     nomes = {e.cnpj: e.nome for e in cfg.empresas}
 
@@ -125,7 +132,8 @@ def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config)
     datas_pagamento: dict[int, date] = {}
     vistas: dict[tuple, str] = {}
     for v in vendas:
-        emp = cfg.empresa_do_estabelecimento(v.adquirente, v.estabelecimento)
+        emp = cfg.empresa_do_estabelecimento(v.adquirente, v.estabelecimento) or \
+            next((e for e in cfg.empresas if v.cnpj and e.cnpj == v.cnpj), None)
         if emp is None:
             if (v.adquirente, v.estabelecimento) not in sem_cadastro:
                 sem_cadastro.add((v.adquirente, v.estabelecimento))
@@ -194,14 +202,34 @@ def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config)
     for c in creditos:
         emp = cfg.empresa_da_conta(c.conta)
         c.cnpj = emp.cnpj if emp else ""
-    ultimo_extrato = max((c.data for c in creditos), default=None)
+    cobertura = _cobertura(creditos)
+    pagamentos = list(pagamentos or [])
+    for p in pagamentos:
+        emp = cfg.empresa_do_estabelecimento(p.adquirente, p.estabelecimento) or \
+            next((e for e in cfg.empresas if p.cnpj and e.cnpj == p.cnpj), None)
+        p.cnpj = emp.cnpj if emp else p.cnpj
 
-    grupos: dict[tuple[str, str, date], list[Venda]] = defaultdict(list)
-    for v in vendas:
-        grupos[(v.adquirente, v.cnpj, datas_pagamento[id(v)])].append(v)
+    # 2a. Pix: cada venda cai sozinha na conta da adquirente, pelo valor bruto, com tarifa à parte
+    pix = [v for v in vendas if v.produto == "pix" and v.bruto > 0]
+    _conciliar_pix(pix, creditos, cfg, cobertura, ocorrencias)
+    cartoes = [v for v in vendas if v.produto != "pix"]
 
     recebimentos: list[Recebimento] = []
+    com_pagamentos = {(p.adquirente, p.cnpj) for p in pagamentos}
+
+    # 2b. Com o arquivo de pagamentos da adquirente: vendas → repasses → banco
+    if pagamentos:
+        _vendas_x_pagamentos([v for v in cartoes if (v.adquirente, v.cnpj) in com_pagamentos],
+                             pagamentos, datas_pagamento, cfg, ocorrencias)
+        recebimentos += _pagamentos_x_banco(pagamentos, creditos, cfg, cobertura, ocorrencias)
+
+    # 2c. Sem arquivo de pagamentos: total do dia por adquirente e CNPJ → banco
+    grupos: dict[tuple[str, str, date], list[Venda]] = defaultdict(list)
+    for v in cartoes:
+        if (v.adquirente, v.cnpj) not in com_pagamentos:
+            grupos[(v.adquirente, v.cnpj, datas_pagamento[id(v)])].append(v)
     partes: dict[int, dict] = {}
+    pendentes = []
     for (adq, cnpj, dp), lista in sorted(grupos.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1])):
         r = Recebimento(adq, cnpj, dp, sum((v.liquido for v in lista), Decimal("0")), len(lista))
         recebimentos.append(r)
@@ -209,21 +237,30 @@ def conciliar(vendas: list[Venda], creditos: list[CreditoBancario], cfg: Config)
         for v in lista:
             sub[(v.bandeira, v.produto)] += v.liquido
         partes[id(r)] = sub
-        if ultimo_extrato is None or dp > ultimo_extrato:
+        if not _coberto(dp, cobertura):
             r.status = PREVISTO
-    _casar_em_passadas([r for r in recebimentos if r.status != PREVISTO], partes, creditos, cfg,
-                       ocorrencias)
+        else:
+            pendentes.append(r)
+    _casar_em_passadas(pendentes, partes, creditos, cfg, ocorrencias)
+    recebimentos.sort(key=lambda r: (r.data_prevista, r.adquirente, r.cnpj))
 
-    com_vendas = {v.adquirente for v in vendas}
+    # créditos da adquirente que sobraram, dentro do período coberto pelos arquivos dela
+    periodo: dict[str, list[date]] = defaultdict(list)
+    for v in vendas:
+        periodo[v.adquirente] += [datas_pagamento[id(v)]]
+    for p in pagamentos:
+        periodo[p.adquirente] += [p.data_pagamento or p.data_vencimento]
     for c in creditos:
-        if c.adquirente in com_vendas and not c.usado:
-            ocorrencias.append(Ocorrencia(
-                CREDITO_SEM_VENDA, c.adquirente, c.cnpj, c.data,
-                f"Crédito de {brl(c.valor)} em {c.banco} {c.conta} ({c.descricao}) sem venda "
-                f"correspondente nos arquivos importados (antecipação, ajuste ou venda de outro "
-                f"período?).", -c.valor, c.origem))
+        datas = periodo.get(c.adquirente)
+        if c.usado or not datas or not (min(datas) <= c.data <= max(datas)):
+            continue
+        ocorrencias.append(Ocorrencia(
+            CREDITO_SEM_VENDA, c.adquirente, c.cnpj, c.data,
+            f"Crédito de {brl(c.valor)} em {c.banco} {c.conta} ({c.descricao[:80]}) sem venda "
+            f"correspondente nos arquivos importados (antecipação, ajuste ou venda de outro "
+            f"período?).", -c.valor, c.origem))
 
-    return Resultado(vendas, creditos, recebimentos, ocorrencias, nomes)
+    return Resultado(vendas, creditos, recebimentos, ocorrencias, nomes, pagamentos)
 
 
 def _ref(v: Venda) -> str:
@@ -344,3 +381,181 @@ def _usar(r: Recebimento, creditos: list[CreditoBancario]):
     r.depositado = sum((c.valor for c in creditos), Decimal("0"))
     r.data_deposito = max(c.data for c in creditos)
     r.status = OK
+
+
+# ---------------------------------------------------------------------------
+# cobertura dos extratos: só cobramos um depósito se temos extrato daquela data
+# ---------------------------------------------------------------------------
+def _cobertura(creditos) -> list[tuple[str, date, date]]:
+    por_conta: dict[str, list[date]] = defaultdict(list)
+    for c in creditos:
+        por_conta[f"{c.banco}|{c.conta}"].append(c.data)
+    return [(k, min(d), max(d)) for k, d in por_conta.items()]
+
+
+def _coberto(d: date, cobertura, banco: str = "", conta: str = "") -> bool:
+    from .util import so_digitos
+    for chave, ini, fim in cobertura:
+        b, ct = chave.split("|", 1)
+        if banco and b != banco:
+            continue
+        if conta and not so_digitos(ct).endswith(so_digitos(conta)[-6:]):
+            continue
+        if ini <= d <= fim:
+            return True
+    return False
+
+
+def _conciliar_pix(pix: list[Venda], creditos, cfg: Config, cobertura, ocorrencias):
+    """Pix: 1 venda = 1 crédito (valor bruto) na conta da adquirente, tarifa debitada à parte."""
+    livres: dict[tuple, list[CreditoBancario]] = defaultdict(list)
+    for c in creditos:
+        if c.produto == "pix" and c.adquirente:
+            livres[(c.adquirente, c.data, c.valor.quantize(CENTAVO))].append(c)
+    for v in sorted(pix, key=lambda v: v.data_venda):
+        chave = (v.adquirente, v.data_venda, v.bruto.quantize(CENTAVO))
+        if livres.get(chave):
+            c = livres[chave].pop(0)
+            c.usado = True
+            esperado = v.taxa_cobrada.quantize(CENTAVO)
+            if c.tarifa - esperado > cfg.tolerancia_taxa:
+                ocorrencias.append(Ocorrencia(
+                    TAXA_ACIMA, v.adquirente, v.cnpj, v.data_venda,
+                    f"Pix {brl(v.bruto)}: tarifa debitada na conta {brl(c.tarifa)}, relatório de vendas "
+                    f"informa {brl(esperado)}.", c.tarifa - esperado, _ref(v)))
+        elif _coberto(v.data_venda, cobertura, banco="stone" if v.adquirente == "stone" else ""):
+            ocorrencias.append(Ocorrencia(
+                PIX_NAO_ENCONTRADO, v.adquirente, v.cnpj, v.data_venda,
+                f"Pix de {brl(v.bruto)} em {v.data_venda:%d/%m/%Y} não aparece no extrato da conta.",
+                v.liquido, _ref(v)))
+    # Pix na conta sem relatório de vendas do período: ainda dá para auditar a tarifa
+    datas_vendas = {v.data_venda for v in pix}
+    for c in creditos:
+        if c.produto != "pix" or c.usado or not c.adquirente or c.data in datas_vendas:
+            continue
+        t = cfg.taxa_para(c.adquirente, "pix", "pix", c.cnpj, 1, c.data)
+        if t is None:
+            continue
+        maximo = (c.valor * t.taxa / 100 + t.tarifa).quantize(CENTAVO)
+        if c.tarifa - maximo > cfg.tolerancia_taxa:
+            ocorrencias.append(Ocorrencia(
+                TAXA_ACIMA, c.adquirente, c.cnpj, c.data,
+                f"Pix {brl(c.valor)}: tarifa {brl(c.tarifa)} acima de {t.taxa}% ({brl(maximo)}).",
+                c.tarifa - maximo, c.origem))
+        c.usado = True  # sem vendas do período, não cobramos "crédito sem venda"
+
+
+def _produto_repasse(produto: str) -> str:
+    return "debito" if produto == "debito" else "credito"
+
+
+def _vendas_x_pagamentos(vendas: list[Venda], pagamentos, datas_pagamento, cfg: Config, ocorrencias):
+    """Confere se cada repasse da adquirente bate com a soma das vendas que deveriam compô-lo."""
+    from datetime import timedelta
+    grupos: dict[tuple, list[Venda]] = defaultdict(list)
+    for v in vendas:
+        grupos[(v.adquirente, v.cnpj, datas_pagamento[id(v)], v.bandeira,
+                _produto_repasse(v.produto))].append(v)
+    repasses: dict[tuple, list] = defaultdict(list)
+    for p in pagamentos:
+        repasses[(p.adquirente, p.cnpj, p.data_vencimento, p.bandeira, _produto_repasse(p.produto))].append(p)
+
+    # só comparamos datas em que TODAS as vendas que compõem o repasse estão nos arquivos
+    cobertura_vendas: dict[tuple, tuple[date, date]] = {}
+    for v in vendas:
+        k = (v.adquirente, v.cnpj)
+        a, b = cobertura_vendas.get(k, (v.data_venda, v.data_venda))
+        cobertura_vendas[k] = (min(a, v.data_venda), max(b, v.data_venda))
+    datas_rep: dict[tuple, list[date]] = defaultdict(list)
+    for p in pagamentos:
+        datas_rep[(p.adquirente, p.cnpj)].append(p.data_vencimento)
+
+    def completo(adq, cnpj, d, bandeira, produto) -> bool:
+        ini, fim = cobertura_vendas.get((adq, cnpj), (None, None))
+        reps = datas_rep.get((adq, cnpj))
+        if ini is None or not reps or not (min(reps) <= d <= max(reps)):
+            return False
+        t = cfg.taxa_para(adq, produto, bandeira, cnpj, 1, d)
+        if t is None:
+            return False
+        x = d - timedelta(days=60)
+        while x <= d:
+            if t.data_pagamento(x) == d and not (ini <= x <= fim):
+                return False
+            x += timedelta(days=1)
+        return True
+
+    for chave in sorted(set(grupos) | set(repasses), key=lambda k: (k[2], k[3], k[4])):
+        adq, cnpj, d, bandeira, produto = chave
+        if not completo(adq, cnpj, d, bandeira, produto):
+            continue
+        lista = grupos.get(chave, [])
+        esperado = sum((v.liquido for v in lista), Decimal(0)).quantize(CENTAVO)
+        pago = sum((p.valor for p in repasses.get(chave, [])), Decimal(0))
+        if not repasses.get(chave) and lista:
+            ocorrencias.append(Ocorrencia(
+                REPASSE_FALTANDO, adq, cnpj, d,
+                f"{len(lista)} vendas {produto} {bandeira} ({brl(esperado)} líquido) deveriam ser pagas em "
+                f"{d:%d/%m/%Y} e não há repasse programado nessa data.", esperado))
+        elif abs(pago - esperado) > cfg.tolerancia_deposito:
+            ocorrencias.append(Ocorrencia(
+                REPASSE_DIFERENTE, adq, cnpj, d,
+                f"Repasse {produto} {bandeira} de {d:%d/%m/%Y}: {brl(pago)}; vendas somam {brl(esperado)} "
+                f"({len(lista)} vendas).", esperado - pago,
+                " · ".join(p.id_pagamento for p in repasses.get(chave, []))))
+
+
+def _pagamentos_x_banco(pagamentos, creditos, cfg: Config, cobertura, ocorrencias) -> list[Recebimento]:
+    """Cada repasse programado deve cair, pelo valor exato, na conta informada pela adquirente."""
+    from .util import so_digitos
+    tol = cfg.tolerancia_deposito
+    recebimentos = []
+    pend = []
+    for p in sorted(pagamentos, key=lambda p: (p.data_vencimento, -p.valor)):
+        r = Recebimento(p.adquirente, p.cnpj, p.data_vencimento, p.valor, 0)
+        r.pagamento = p
+        recebimentos.append(r)
+        quando = p.data_pagamento or p.data_vencimento
+        if not _coberto(quando, cobertura, p.banco, p.conta):
+            r.status = PREVISTO
+            continue
+        pend.append(r)
+
+    def cands(r, dias):
+        p = r.pagamento
+        quando = p.data_pagamento or p.data_vencimento
+        limite = somar_dias_uteis(quando, dias) if dias else quando
+        return [c for c in creditos if not c.usado and c.adquirente == p.adquirente
+                and (not p.banco or c.banco == p.banco)
+                and (not p.conta or so_digitos(c.conta).endswith(so_digitos(p.conta)[-6:]))
+                and quando <= c.data <= limite and _compativel(c, (p.bandeira, _produto_repasse(p.produto)))]
+
+    for dias in (0, cfg.dias_busca_deposito):
+        for r in pend:
+            if r.creditos:
+                continue
+            c = next((c for c in cands(r, dias) if abs(c.valor - r.esperado) <= tol), None)
+            if c:
+                _usar(r, [c])
+    for r in pend:
+        p = r.pagamento
+        if r.creditos:
+            _status_casado(r, ocorrencias)
+            continue
+        cs = cands(r, 0)
+        if cs:
+            c = min(cs, key=lambda c: abs(c.valor - r.esperado))
+            _usar(r, [c])
+            r.status = DIVERGENTE
+            ocorrencias.append(Ocorrencia(
+                DEPOSITO_MENOR if r.diferenca < 0 else DEPOSITO_MAIOR, r.adquirente, r.cnpj, r.data_prevista,
+                f"Repasse {p.produto} {p.bandeira} {p.id_pagamento}: programado {brl(r.esperado)}, caiu "
+                f"{brl(c.valor)} em {c.data:%d/%m/%Y} ({c.banco} {c.conta}).", -r.diferenca, p.id_pagamento))
+        else:
+            r.status = NAO_ENC
+            ocorrencias.append(Ocorrencia(
+                NAO_ENCONTRADO, r.adquirente, r.cnpj, r.data_prevista,
+                f"Repasse {p.produto} {p.bandeira} de {brl(r.esperado)} ({p.id_pagamento}, status "
+                f"\"{p.status}\") não caiu em {p.banco} ag {p.agencia} c/c {p.conta}.", r.esperado,
+                p.id_pagamento))
+    return recebimentos

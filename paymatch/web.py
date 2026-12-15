@@ -100,7 +100,7 @@ class App:
             out.append(f"<div class='card {cls}'><div class='r'>{e(rot)}</div><div class='v'>{e(val)}</div></div>")
         out.append("</div>")
         out.append("<div class='box'><b>Importar arquivos</b><p class='muted'>Relatórios de vendas da Stone "
-                   "e da Cielo (CSV) e extratos do Itaú e do Bradesco (OFX ou PDF). Pode mandar vários de uma vez; "
+                   "e da Cielo (CSV), comprovantes de pagamento da Stone, extrato da conta Stone (PDF) e extratos do Itaú e do Bradesco (OFX ou PDF). Pode mandar vários de uma vez; "
                    "arquivos repetidos são ignorados.</p><form class='inline' method='post' "
                    "action='/importar' enctype='multipart/form-data'><input type='file' name='arquivos' "
                    "multiple required><button>Importar e conciliar</button></form></div>")
@@ -172,6 +172,10 @@ class App:
                "<th>Depositado</th><th>Diferença</th><th>Crédito</th><th>Status</th></tr>"]
         for x in sorted(self.res.recebimentos, key=lambda x: x.data_prevista, reverse=True):
             cred = "<br>".join(f"{e(c.banco)} {e(c.conta)} {c.data:%d/%m} {brl(c.valor)}" for c in x.creditos)
+            if x.pagamento is not None:
+                p = x.pagamento
+                cred = (f"repasse {e(p.produto)} {e(p.bandeira)} <span class='muted'>{e(p.id_pagamento)}</span>"
+                        + (f"<br>{cred}" if cred else ""))
             out.append(f"<tr><td>{x.data_prevista:%d/%m/%Y}</td><td>{e(self.res.nomes.get(x.cnpj, '—'))}</td>"
                        f"<td>{e(x.adquirente)}</td><td class='n'>{x.qtd_vendas}</td><td class='n'>{brl(x.esperado)}</td>"
                        f"<td class='n'>{brl(x.depositado)}</td><td class='n'>{brl(x.diferenca)}</td>"

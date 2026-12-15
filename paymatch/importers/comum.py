@@ -18,6 +18,8 @@ def importar_vendas(caminho: Path, adquirente: str, aliases: dict[str, list[str]
             continue  # linha de total/rodapé
         if dv is None or not r.get("bruto"):
             continue
+        if _nao_aprovada(r.get("status", "")):
+            continue  # transação negada/falha: não gera recebível
         parcelas = int(so_digitos(r.get("parcelas", "")) or 1)
         parcela = int(so_digitos(r.get("parcela", "")) or 1)
         bruto = dinheiro(r.get("bruto"))
@@ -26,15 +28,18 @@ def importar_vendas(caminho: Path, adquirente: str, aliases: dict[str, list[str]
         sinal = -1 if estorno else 1
         bruto, liquido = sinal * abs(bruto), sinal * abs(liquido)
         if r.get("taxa"):
-            taxa = sinal * abs(dinheiro(r["taxa"]))
+            taxa = sinal * sum((abs(dinheiro(r[c])) for c in ("taxa", "taxa_antecipacao", "taxa_outros")
+                                if r.get(c)), dinheiro("0"))
         else:
             taxa = (bruto - liquido).quantize(CENTAVO)
+        produto = normalizar_produto(r.get("produto", ""), parcelas)
+        bandeira = "pix" if produto == "pix" else normalizar_bandeira(r.get("bandeira", ""))
         vendas.append(Venda(
             adquirente=adquirente,
             estabelecimento=so_digitos(r.get("estabelecimento", "")) or r.get("estabelecimento", ""),
             data_venda=dv,
-            bandeira=normalizar_bandeira(r.get("bandeira", "")),
-            produto=normalizar_produto(r.get("produto", ""), parcelas),
+            bandeira=bandeira,
+            produto=produto,
             parcelas=parcelas,
             parcela=parcela,
             bruto=bruto,
@@ -46,8 +51,14 @@ def importar_vendas(caminho: Path, adquirente: str, aliases: dict[str, list[str]
             id_transacao=r.get("id_transacao", ""),
             cartao=mascarar_cartao(r.get("cartao", "")),
             origem=f"{Path(caminho).name}:{n}",
+            cnpj=so_digitos(r.get("cnpj", "")),
         ))
     return vendas
+
+
+def _nao_aprovada(status: str) -> bool:
+    t = normalizar(status)
+    return any(k in t for k in ("falha", "negad", "nao aprovad", "recusad", "pendente"))
 
 
 def _eh_estorno(texto: str) -> bool:
