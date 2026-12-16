@@ -10,7 +10,7 @@
 <style>
 :root{color-scheme:light}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:#f4f7fb;color:#13203a;font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+body{margin:0;background:#f3f6fa;color:#0f1b33;font:14px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
 #carga{min-height:100vh;display:grid;place-items:center;padding:24px}
 #carga .c{width:min(460px,100%);text-align:center}
 #carga img{width:min(360px,90%);height:auto}
@@ -18,7 +18,7 @@ body{margin:0;background:#f4f7fb;color:#13203a;font:15px/1.5 Inter,system-ui,san
 .barra{height:8px;background:#e3e8f0;border-radius:4px;overflow:hidden}
 .barra i{display:block;height:100%;width:0;background:#40af03;transition:width .3s}
 @media (prefers-reduced-motion:reduce){.barra i{transition:none}}
-#aviso{display:none;background:#fff4d6;color:#6b4600;padding:8px 32px;font-size:13px;border-bottom:1px solid #f0d58a}
+#aviso{display:none;background:#fff4dc;color:#6b4600;padding:9px 32px;font-size:13px;border-bottom:1px solid #f0d58a}
 #ocupado{position:fixed;inset:0;background:#02224933;display:none;place-items:center;z-index:9}
 #ocupado div{background:#fff;padding:16px 22px;border-radius:10px;box-shadow:0 4px 20px #0003;font-weight:600;color:#022249}
 #erro{display:none;color:#b42318;margin-top:12px;white-space:pre-wrap;text-align:left;font-size:13px}
@@ -34,6 +34,7 @@ body{margin:0;background:#f4f7fb;color:#13203a;font:15px/1.5 Inter,system-ui,san
 </div></div>
 <div id="aviso"></div>
 <div id="app" hidden></div>
+<div id="dica"></div>
 <div id="ocupado"><div id="ocupadoMsg">Processando…</div></div>
 <script>window.PM_LOGO = "__LOGO__";</script>
 <script src="nucleo.js"></script>
@@ -171,9 +172,12 @@ function mostrar(html) {
   window.scrollTo(0, 0);
 }
 function avulso(titulo, corpo) {
+  const quando = agoraLocal().replace("T", " ").slice(0, 16);
   return "<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
-    "<title>PayMatch – " + titulo + "</title><style>" + $("pmcss").textContent + "</style></head><body>" +
-    app.pagina(titulo, corpo, "").replace(/<nav>.*?<\/nav>/s, "") + "</body></html>";
+    "<title>PayMatch – " + titulo + "</title><style>" + $("pmcss").textContent + "</style></head><body><div style='max-width:1240px;margin:0 auto;padding:28px'>" +
+    "<div style='display:flex;align-items:center;gap:22px;flex-wrap:wrap;border-bottom:3px solid #40af03;padding-bottom:14px;margin-bottom:22px'>" +
+    "<img src='" + window.PM_LOGO + "' alt='PayMatch' style='height:58px;width:auto'><div><h1 style='margin:0;font-size:22px;color:#022249'>" + titulo +
+    "</h1><div class='muted'>" + app.nomeEmpresa() + " · gerado em " + quando + "</div></div></div>" + corpo + "</div></body></html>";
 }
 const relatorioAvulso = () => avulso("Relatório de conciliação · " + app.nomeEmpresa(), app.relatorio());
 async function baixar(nome, dados) {
@@ -299,6 +303,17 @@ $("app").addEventListener("submit", ev => {
   if (arquivo) { if (arquivo.files.length) importar([...arquivo.files]); return; }
   const dados = formObj(form, ev.submitter);
   if (metodo === "GET") ir("GET", acao, dados); else ir("POST", acao, {}, dados);
+});
+// dicas dos gráficos (passar o mouse)
+const dica = $("dica");
+document.addEventListener("mousemove", ev => {
+  const el = ev.target.closest && ev.target.closest("[data-tip]");
+  const t = el && el.getAttribute("data-tip");
+  if (!t) { dica.style.display = "none"; return; }
+  dica.textContent = t; dica.style.display = "block";
+  const w = dica.offsetWidth, h = dica.offsetHeight;
+  dica.style.left = Math.min(window.innerWidth - w - 8, ev.clientX + 14) + "px";
+  dica.style.top = (ev.clientY + h + 20 > window.innerHeight ? ev.clientY - h - 12 : ev.clientY + 16) + "px";
 });
 $("app").addEventListener("change", ev => { const f = ev.target.closest("form[data-auto]"); if (f) f.requestSubmit(); });
 

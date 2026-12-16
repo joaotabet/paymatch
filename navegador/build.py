@@ -14,7 +14,6 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ))
-from paymatch.web import CSS_APP  # noqa: E402
 
 saida = Path(sys.argv[1]) if len(sys.argv) > 1 else RAIZ / "navegador" / "dist"
 if saida.exists():
@@ -23,7 +22,7 @@ saida.mkdir(parents=True)
 
 logo = "data:image/png;base64," + base64.b64encode((RAIZ / "paymatch" / "logo.png").read_bytes()).decode()
 html = (RAIZ / "navegador" / "index.html").read_text(encoding="utf-8")
-(saida / "index.html").write_text(html.replace("__LOGO__", logo).replace("__CSS__", CSS_APP), encoding="utf-8")
+(saida / "index.html").write_text(html.replace("__LOGO__", logo).replace("__CSS__", (RAIZ / "navegador" / "estilo.css").read_text(encoding="utf-8")), encoding="utf-8")
 for f in ("nucleo.js", "leitores.js", "plataforma.js"):
     shutil.copy(RAIZ / "navegador" / "js" / f, saida / f)
 

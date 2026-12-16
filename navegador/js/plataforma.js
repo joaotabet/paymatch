@@ -7,8 +7,8 @@ const PM = nodejs ? require("./nucleo.js") : raiz.PM;
 const {brl, fmtData, fmtDM, T, S, dinheiro, decStr, soDigitos, qc, paraCentavos, CENT, Taxa, Config, tupla, soma, minD, maxD, razao} = PM;
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;"}[c]));
-const STATUS_EXCECAO = {aberta: "Aberta", contestacao: "Em contestação", resolvida: "Resolvida", recuperada: "Valor recuperado",
-  ignorada: "Sem ação (justificada)", auto: "Resolvida pela reconciliação"};
+const STATUS_EXCECAO = {aberta: "Aberta", contestacao: "Em contestação", recuperada: "Valor recuperado", manual: "Conciliado manualmente",
+  resolvida: "Resolvida", ignorada: "Justificado (sem ação)", nao_aplica: "Não se aplica", auto: "Resolvida pela reconciliação"};
 const ORDEM = ["Depósito não encontrado", "Depósito a menor", "Taxa acima da contratada", "Prazo acima do contratado", "Depósito atrasado",
   "Líquido incoerente", "Depósito a maior", "Crédito sem venda correspondente", "Estabelecimento sem cadastro", "Taxa não cadastrada",
   "Aluguel de máquina descontado", "Cancelamento ou chargeback"];
@@ -241,6 +241,96 @@ function secaoTaxas(res) {
   return out.join("");
 }
 
+
+// ================================================================ gráficos (SVG e HTML, sem bibliotecas)
+const MODAL = [["credito", "Crédito", "var(--s-credito)"], ["debito", "Débito", "var(--s-debito)"], ["pix", "Pix", "var(--s-pix)"], ["outros", "Voucher e outros", "var(--s-outros)"]];
+const grupoModal = (p) => p === "pix" ? "pix" : p === "debito" ? "debito" : (p === "credito" || p === "credito_prepago") ? "credito" : "outros";
+const vendasReais = (res) => res.vendas.filter(v => v.fonte !== "recebivel" && v.bruto > 0 && !["aluguel", "ajuste"].includes(v.produto));
+const DIAS_SEM = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const diaSem = (d) => DIAS_SEM[new Date(d + "T12:00").getDay()];
+function curto(m) { // R$ 12,3 mil / R$ 1,2 mi (eixos)
+  const r = m / 1e6, a = Math.abs(r);
+  if (a >= 1e6) return "R$ " + (r / 1e6).toFixed(a >= 1e7 ? 0 : 1).replace(".", ",") + " mi";
+  if (a >= 1e3) return "R$ " + (r / 1e3).toFixed(a >= 1e4 ? 0 : 1).replace(".", ",") + " mil";
+  return "R$ " + Math.round(r);
+}
+function tetoBonito(v) { if (v <= 0) return 1; const e = Math.pow(10, Math.floor(Math.log10(v))), f = v / e; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * e; }
+function legenda(series, totais) {
+  return "<div class='legenda'>" + series.map(([k, n, c]) => `<span><i style='background:${c}'></i>${esc(n)}${totais ? ` <b>${brl(totais[k] || 0)}</b>` : ""}</span>`).join("") + "</div>";
+}
+// colunas empilhadas por dia: dias = [d...], valor(d, k) em micros
+function colunas(dias, series, valor, {altura = 270, largura = 640, rotulo = fmtData} = {}) {
+  const W = largura, H = altura, ml = 62, mr = 6, mt = 8, mb = 26, n = Math.max(dias.length, 1);
+  const tot = dias.map(d => series.reduce((a, [k]) => a + Math.max(0, valor(d, k)), 0));
+  const max = tetoBonito(Math.max(...tot, 1)), ph = H - mt - mb, slot = (W - ml - mr) / n, bw = Math.max(2, Math.min(34, slot * 0.7));
+  const y = (v) => mt + ph - v / max * ph, out = [`<svg class='graf' viewBox='0 0 ${W} ${H}' role='img'>`];
+  for (let i = 0; i <= 4; i++) { const v = max * i / 4, yy = y(v).toFixed(1);
+    out.push(`<line class='${i ? "grade" : "eixo"}' x1='${ml}' x2='${W - mr}' y1='${yy}' y2='${yy}'/><text x='${ml - 8}' y='${(+yy + 4).toFixed(1)}' text-anchor='end'>${curto(v)}</text>`); }
+  const passo = Math.ceil(n / (W / 70));
+  dias.forEach((d, i) => {
+    const x = ml + slot * i + (slot - bw) / 2;
+    let base = 0;
+    const segs = series.map(([k, , c]) => [c, Math.max(0, valor(d, k))]).filter(([, v]) => v > 0);
+    segs.forEach(([c, v], j) => {
+      const y0 = y(base), y1 = y(base + v), topo = j === segs.length - 1, h = Math.max(0, y0 - y1 - (j > 0 ? 2 : 0));
+      const yb = y0 - (j > 0 ? 2 : 0);
+      if (h <= 0) { base += v; return; }
+      if (topo) { const r = Math.min(4, bw / 2, h);
+        out.push(`<path fill='${c}' d='M${x.toFixed(1)},${yb.toFixed(1)}V${(yb - h + r).toFixed(1)}Q${x.toFixed(1)},${(yb - h).toFixed(1)} ${(x + r).toFixed(1)},${(yb - h).toFixed(1)}H${(x + bw - r).toFixed(1)}Q${(x + bw).toFixed(1)},${(yb - h).toFixed(1)} ${(x + bw).toFixed(1)},${(yb - h + r).toFixed(1)}V${yb.toFixed(1)}Z'/>`);
+      } else out.push(`<rect fill='${c}' x='${x.toFixed(1)}' y='${(yb - h).toFixed(1)}' width='${bw.toFixed(1)}' height='${h.toFixed(1)}'/>`);
+      base += v;
+    });
+    if (i % passo === 0) out.push(`<text x='${(ml + slot * i + slot / 2).toFixed(1)}' y='${H - 8}' text-anchor='middle'>${esc(fmtDM(d))}</text>`);
+    const dica = `${rotulo(d)} (${diaSem(d)})\n` + series.map(([k, nome]) => `${nome}: ${brl(valor(d, k))}`).join("\n") + (series.length > 1 ? `\nTotal: ${brl(tot[i])}` : "");
+    out.push(`<rect class='alvo' x='${(ml + slot * i).toFixed(1)}' y='${mt}' width='${slot.toFixed(1)}' height='${ph}' data-tip='${esc(dica)}'/>`);
+  });
+  out.push("</svg>");
+  return out.join("");
+}
+// barras horizontais em HTML: itens = [{rot, valor, texto, cor, info}]
+function barrasH(itens, max) {
+  const m = max || Math.max(...itens.map(i => i.valor), 1);
+  return "<div class='barras'>" + itens.map(i => `<div class='barra-l' data-tip='${esc(i.dica || "")}'><div class='top'><span>${esc(i.rot)}</span><b>${esc(i.texto)}</b></div>` +
+    `<div class='trilho'><i style='width:${Math.max(1.5, i.valor / m * 100).toFixed(1)}%;background:${i.cor}'></i></div>${i.info ? `<div class='info'>${i.info}</div>` : ""}</div>`).join("") + "</div>";
+}
+function porModalidade(res) {
+  const vs = vendasReais(res), dias = new Map(), tot = {}, linhas = new Map();
+  for (const v of vs) {
+    const g = grupoModal(v.produto), d = v.data_venda;
+    if (!dias.has(d)) dias.set(d, {}); dias.get(d)[g] = (dias.get(d)[g] || 0) + v.bruto; tot[g] = (tot[g] || 0) + v.bruto;
+    for (const adq of ["", v.adquirente]) {
+      const k = tupla(g, adq);
+      if (!linhas.has(k)) linhas.set(k, {g, adq, qtd: 0, bruto: 0, taxa: 0, liq: 0});
+      const l = linhas.get(k); l.qtd++; l.bruto += v.bruto; l.taxa += (v._tarifa_conta ?? v.taxa_cobrada); l.liq += v.liquido;
+    }
+  }
+  return {vs, dias, tot, linhas, total: soma(vs, v => v.bruto)};
+}
+function secaoModalidades(res, titulo = "Vendas por modalidade") {
+  const m = porModalidade(res);
+  if (!m.vs.length) return "";
+  const series = MODAL.filter(([k]) => m.tot[k]), ds = [...m.dias.keys()].sort();
+  const graf = colunas(ds, series, (d, k) => (m.dias.get(d) || {})[k] || 0);
+  const mix = "<div class='mix'>" + series.map(([k, n, c]) => `<i style='width:${(m.tot[k] / m.total * 100).toFixed(2)}%;background:${c}' data-tip='${esc(`${n}: ${brl(m.tot[k])} (${pct(m.tot[k], m.total)})`)}'></i>`).join("") + "</div>";
+  const lado = barrasH(series.map(([k, n, c]) => { const l = m.linhas.get(tupla(k, "")) || {qtd: 0, bruto: 0, taxa: 0};
+    return {rot: n, valor: m.tot[k], texto: `${pct(m.tot[k], m.total)}`, cor: c, info: `${brl(m.tot[k])} · ${milhar(l.qtd)} vendas · taxa efetiva ${pct(l.taxa, l.bruto)}`}; }), m.total);
+  const out = [`<div class='grade2'><div class='painel'><h3>${esc(titulo)}</h3><p class='sub'>Valor bruto vendido por dia, separado em crédito, débito e Pix. Passe o mouse sobre um dia para ver os valores.</p>` +
+    legenda(series, m.tot) + graf + `</div><div class='painel'><h3>Mix de vendas</h3><p class='sub'>${milhar(m.vs.length)} vendas · ${brl(m.total)} no período</p>${mix}${lado}</div></div>`];
+  out.push("<div class='painel' style='padding:0;overflow:hidden'><table style='box-shadow:none;border:0;border-radius:0'><tr><th>Modalidade</th><th>Adquirente</th><th class='n'>Vendas</th><th class='n'>Bruto</th><th class='n'>% do total</th><th class='n'>Taxas</th><th class='n'>Taxa efetiva</th><th class='n'>Líquido</th><th class='n'>Ticket médio</th></tr>");
+  for (const [k, n, c] of series) {
+    const filhos = [...m.linhas.values()].filter(l => l.g === k && l.adq).sort((a, b) => b.bruto - a.bruto), t = m.linhas.get(tupla(k, ""));
+    const linha = (l, nome, adq, forte) => `<tr><td>${forte ? `<span style='display:inline-block;width:10px;height:10px;border-radius:3px;background:${c};margin-right:8px'></span><b>${esc(nome)}</b>` : ""}</td><td>${esc(adq)}</td>` +
+      `<td class='n'>${milhar(l.qtd)}</td><td class='n'>${forte ? "<b>" + brl(l.bruto) + "</b>" : brl(l.bruto)}</td><td class='n'>${pct(l.bruto, m.total)}</td><td class='n'>${brl(l.taxa)}</td>` +
+      `<td class='n'>${pct(l.taxa, l.bruto)}</td><td class='n'>${brl(l.liq)}</td><td class='n'>${brl(Math.round(l.bruto / l.qtd / CENT) * CENT)}</td></tr>`;
+    out.push(linha(t, n, filhos.length > 1 ? "Todas" : (filhos[0] ? titulo_(filhos[0].adq) : ""), true));
+    if (filhos.length > 1) for (const f of filhos) out.push(linha(f, "", titulo_(f.adq), false));
+  }
+  const tt = {qtd: m.vs.length, bruto: m.total, taxa: soma([...m.linhas.values()].filter(l => !l.adq), l => l.taxa), liq: soma([...m.linhas.values()].filter(l => !l.adq), l => l.liq)};
+  out.push(`<tr><td><b>Total</b></td><td></td><td class='n'><b>${milhar(tt.qtd)}</b></td><td class='n'><b>${brl(tt.bruto)}</b></td><td class='n'>100%</td><td class='n'><b>${brl(tt.taxa)}</b></td><td class='n'><b>${pct(tt.taxa, tt.bruto)}</b></td><td class='n'><b>${brl(tt.liq)}</b></td><td class='n'>${brl(Math.round(tt.bruto / tt.qtd / CENT) * CENT)}</td></tr></table></div>`);
+  return out.join("");
+}
+const titulo_ = (s) => String(s).replace(/\w\S*/g, w => w[0].toUpperCase() + w.slice(1).toLowerCase());
+
 // ================================================================ aplicação (telas)
 class App {
   constructor(configJSON) {
@@ -274,53 +364,76 @@ class App {
   }
   escolher(cnpj) { this.empresa = cnpj || ""; if (this.resTodos) this.res = this.filtrar(this.resTodos, this.empresa); }
   entrar(msg = "") {
-    const emps = this.configJSON.empresas || [];
-    const r = this.resTodos;
-    const card = (cnpj, nome, sub, ok) => ok
-      ? `<form method='post' action='/entrar' style='margin:0'><input type='hidden' name='empresa' value='${esc(cnpj)}'><button class='empresa'><b>${esc(nome)}</b><span>${sub}</span></button></form>`
-      : `<div class='empresa off'><b>${esc(nome)}</b><span>${sub}</span><a href='/cadastro'>Completar cadastro</a></div>`;
+    const emps = this.configJSON.empresas || [], r = this.resTodos;
+    const ini = (n) => String(n).replace(/\b(LTDA|ME|EPP|S\/?A|DOS|DAS|DE|DA|DO)\b/gi, "").trim().split(/\s+/).slice(0, 2).map(w => w[0] || "").join("").toUpperCase();
+    const card = (cnpj, nome, sub, ok, cls = "") => ok
+      ? `<form method='post' action='/entrar' style='margin:0'><input type='hidden' name='empresa' value='${esc(cnpj)}'><button class='empresa ${cls}'><div class='ini'>${esc(ini(nome) || "PM")}</div><b>${esc(nome)}</b><span>${sub}</span></button></form>`
+      : `<div class='empresa off'><div class='ini'>${esc(ini(nome))}</div><b>${esc(nome)}</b><span>${sub}</span><a href='/cadastro'>Completar cadastro →</a></div>`;
     const itens = emps.map(e => {
       const c = soDigitos(e.cnpj || "");
       if (!c) return card("", e.nome, "CNPJ ainda não cadastrado", false);
-      const n = r ? r.vendas.filter(v => v.cnpj === c).length : 0;
+      const n = r ? r.vendas.filter(v => v.cnpj === c && v.fonte !== "recebivel").length : 0;
       const pend = this.banco.painel(c).pendentes;
-      return card(c, e.nome, `${fmtCnpj(c)} · ${milhar(n)} vendas · ${pend} exceção(ões) pendente(s)`, true);
+      return card(c, e.nome, `${fmtCnpj(c)}<br>${milhar(n)} vendas · ${pend} exceção(ões) pendente(s)`, true);
     });
-    itens.push(card("", "Todas as empresas", "Visão do grupo, inclui o que ainda não tem empresa", true));
-    const css = "<style>.escolha{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-top:14px}" +
-      ".empresa{display:flex;flex-direction:column;gap:6px;align-items:flex-start;text-align:left;width:100%;height:100%;padding:18px;border-radius:12px;" +
-      "background:#fff;color:var(--azul);border:1px solid #dfe5ee;box-shadow:0 1px 3px #0001;cursor:pointer;font:inherit}" +
-      "button.empresa:hover{border-color:var(--verde);box-shadow:0 2px 10px #40af0333}.empresa b{font-size:16px}.empresa span{color:#5a6780;font-size:13px;font-weight:400}" +
-      ".empresa.off{background:#f7f9fc;border-style:dashed;cursor:default}.empresa.off a{font-size:13px}</style>";
-    return `<header><img src='${raiz.PM_LOGO || ""}' alt='PayMatch'><div class='t'><h1>Qual empresa vamos conciliar?</h1><p>Escolha o CNPJ. Dá para trocar a qualquer momento pelo topo da página.</p></div></header>` +
-      `<main>${msg}${css}<div class='escolha'>${itens.join("")}</div></main>`;
+    itens.push(card("", "Todas as empresas", "Visão consolidada do grupo, inclui o que ainda não tem empresa", true, "grupo"));
+    return `<div class='entrada'><div class='caixa'><div class='cab'><img src='${raiz.PM_LOGO || ""}' alt='PayMatch'><div><h1>Qual empresa vamos conciliar?</h1>` +
+      `<p>Escolha o CNPJ. Dá para trocar a qualquer momento pelo topo da página.</p></div></div>${msg}<div class='escolha'>${itens.join("")}</div></div></div>`;
   }
   pagina(tit, corpo, ativo) {
-    const links = [["/", "Painel"], ["/meses", "Meses"], ["/excecoes", "Exceções"], ["/recebimentos", "Recebimentos"], ["/arquivos", "Arquivos"], ["/taxas", "Taxas"],
-      ["/cadastro", "Empresas"], ["/auditoria", "Auditoria"], ["/relatorio", "Relatório"]];
-    const nav = links.map(([u, t]) => `<a href='${u}' class='${u === ativo ? "on" : ""}'>${t}</a>`).join("");
-    const emp = this.empresa === null ? "" : `<div class='empresa-atual' style='margin-left:auto;text-align:right'><div class='muted' style='font-size:12px'>Empresa</div>` +
-      `<b>${esc(this.nomeEmpresa())}</b>${this.empresa ? `<div class='muted' style='font-size:12px'>${fmtCnpj(this.empresa)}</div>` : ""}<div><a href='/entrar' style='font-size:13px'>Trocar empresa</a></div></div>`;
-    return `<header><img src='${raiz.PM_LOGO || ""}' alt='PayMatch'><div class='t'><h1>${esc(tit)}</h1><p>Conciliação de cartões × extrato bancário</p></div>${emp}</header>` +
-      `<nav>${nav}</nav><main>${corpo}</main>`;
+    const grupos = [["Visão geral", [["/", "Painel", "M3 12l9-8 9 8M5 10v10h5v-6h4v6h5V10"], ["/agenda", "Agenda", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"],
+        ["/meses", "Meses", "M4 19V9M10 19V5M16 19v-7M22 19H2"], ["/relatorio", "Relatório", "M7 3h8l4 4v14H7zM15 3v4h4M10 12h6M10 16h6"]]],
+      ["Conciliação", [["/recebimentos", "Recebimentos", "M3 7h18v10H3zM7 12h.01M17 12h.01M12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5"],
+        ["/excecoes", "Exceções", "M12 3l9 16H3zM12 10v4M12 17h.01"], ["/ajustes", "Ajustes", "M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4"],
+        ["/busca", "Busca", "M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14M20 20l-4-4"]]],
+      ["Configuração", [["/arquivos", "Arquivos", "M4 4h6l2 2h8v14H4zM12 11v6M9 14l3-3 3 3"], ["/taxas", "Taxas", "M19 5L5 19M7 5a2 2 0 1 1 0 4 2 2 0 0 1 0-4M17 15a2 2 0 1 1 0 4 2 2 0 0 1 0-4"],
+        ["/cadastro", "Empresas", "M4 21V5h10v16M14 9h6v12M7 9h3M7 13h3M7 17h3"], ["/auditoria", "Auditoria", "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4"]]]];
+    const nav = grupos.map(([g, ls]) => `<b>${g}</b>` + ls.map(([u, t, d]) => `<a href='${u}' class='${u === ativo ? "on" : ""}'><svg viewBox='0 0 24 24'><path d='${d}'/></svg>${t}</a>`).join("")).join("");
+    const emp = this.empresa === null ? "" : `<div class='rodape'>Empresa<b>${esc(this.nomeEmpresa())}</b>${this.empresa ? fmtCnpj(this.empresa) : "Visão do grupo"}</div>`;
+    const topo = `<header class='topo'><div class='tit'><div class='crumb'>${esc(this.empresa === null ? "PayMatch" : this.nomeEmpresa())}<span class='pill'>Conciliação</span></div><h1>${esc(tit)}</h1></div>` +
+      "<form method='get' action='/busca' class='busca'><svg viewBox='0 0 24 24'><path d='M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14M20 20l-4-4'/></svg><input name='q' placeholder='NSU, autorização, cartão ou valor'><button>Buscar</button></form>" +
+      (this.empresa === null ? "" : "<a class='trocar' href='/entrar'>Trocar empresa</a>") + "</header>";
+    return `<div class='shell'><aside class='side'><a class='logo' href='/'><img src='${raiz.PM_LOGO || ""}' alt='PayMatch'></a><nav>${nav}</nav>${emp}</aside>` +
+      `<div class='principal'>${topo}<main>${corpo}</main></div></div>`;
   }
   painel(msg = "") {
     const r = this.res, s = PM.resumo(r), p = this.banco.painel(this.cnpjAtual());
     const venc = r.recebimentos.filter(x => x.status !== S.PREVISTO), auto = venc.filter(x => x.status === S.OK || x.status === S.ATRASADO);
-    const pq = venc.length ? Math.round(auto.length / venc.length * 100) : 0;
     const vv = soma(venc, x => x.esperado), va = soma(auto, x => x.esperado), pv = vv ? Math.round(va / vv * 100) : 0;
+    const dep = soma(venc, x => x.depositado) + soma(r.base.filter(([v]) => r.pix_casados.has(v)), ([v]) => v.bruto - (v._tarifa_conta ?? v.taxa_cobrada));
     const idade = p.mais_antiga ? PM.diasEntre(p.mais_antiga, hojeLocal()) : 0;
-    const cards = [["Conciliado automaticamente", `${pq}% dos depósitos · ${pv}% do valor`, ""], ["Exceções pendentes", String(p.pendentes), p.pendentes ? "alerta" : ""],
-      ["Valor em divergência", brl(p.valor_pendente), p.valor_pendente ? "alerta" : ""], ["Exceção mais antiga", p.mais_antiga ? `${idade} dias` : "—", ""],
-      ["Recuperado", brl(p.recuperado), ""], ["Vendas importadas", milhar(s.vendas), ""], ["Taxas cobradas", brl(s.taxas), ""], ["A receber (futuro)", brl(s.a_receber), ""]];
+    const m = porModalidade(r), taxasV = soma(m.vs, v => v._tarifa_conta ?? v.taxa_cobrada), ag = this.agendaDados(hojeLocal(), 30);
+    const datas = m.vs.map(v => v.data_venda), periodo = datas.length ? `${fmtData(minD(datas))} a ${fmtData(maxD(datas))}` : "sem vendas";
     const usadas = new Set(r.vendas.map(v => v.adquirente));
     const faltam = ADQUIRENTES.filter(([a]) => usadas.has(a) && !this.banco.taxas(a).length);
     const aviso = faltam.length ? `<div class='msg erro'>Cadastre as taxas contratadas de ${esc(faltam.map(x => x[1]).join(", "))} para o PayMatch conferir se a cobrança está certa. <a href='/taxas?adquirente=${faltam[0][0]}'>Cadastrar taxas</a></div>` : "";
     const semEmpresa = this.cfg.empresas.length ? "" : "<div class='msg erro'>Cadastre as empresas, os códigos nas adquirentes e as contas bancárias na aba <a href='/cadastro'>Empresas</a>.</div>";
-    const out = [msg, semEmpresa, aviso, "<div class='cards'>", ...cards.map(([a, b, c]) => `<div class='card ${c}'><div class='r'>${esc(a)}</div><div class='v'>${esc(b)}</div></div>`), "</div>"];
+    const kpi = (r_, v, s_, cls = "") => `<div class='kpi ${cls}'><div class='r'>${r_}</div><div class='v'>${v}</div><div class='s'>${s_}</div></div>`;
+    const out = [msg, semEmpresa, aviso, "<div class='cards'>",
+      kpi("Vendido (bruto)", brl(m.total), `${milhar(m.vs.length)} vendas · ${periodo}`, "destaque"),
+      kpi("Taxas pagas", brl(taxasV), `taxa efetiva <b>${pct(taxasV, m.total)}</b>`),
+      kpi("Depositado e conferido", brl(dep), `<b>${pv}%</b> conciliado automaticamente`),
+      kpi("Exceções pendentes", `${p.pendentes} · ${brl(p.valor_pendente)}`, p.mais_antiga ? `a mais antiga tem ${idade} dias` : "nada pendente", p.pendentes ? "alerta" : ""),
+      kpi("A receber em 30 dias", brl(ag.total), `<a href='/agenda'>ver agenda</a>`), "</div>", this.recuperometro()];
+    out.push(secaoModalidades(r, "Vendas por dia"));
+    // taxa efetiva por adquirente e modalidade × contratada
+    const d = taxasPraticadas(r), porAm = new Map();
+    for (const ln of d.linhas.values()) { const [adq, , prod] = ln.chave, k = tupla(adq, grupoModal(prod)); if (!porAm.has(k)) porAm.set(k, {adq, g: grupoModal(prod), bruto: 0, taxa: 0, contr: 0});
+      const a = porAm.get(k); a.bruto += ln.bruto; a.taxa += ln.taxa; a.contr += ln.contratada_rs; }
+    const itensT = [...porAm.values()].filter(a => a.bruto > 0).sort((a, b) => b.bruto - a.bruto).map(a => {
+      const ef = a.taxa / a.bruto * 100, ct = a.contr ? a.contr / a.bruto * 100 : null, cor = (MODAL.find(x => x[0] === a.g) || MODAL[3])[2];
+      return {rot: `${titulo(a.adq)} · ${(MODAL.find(x => x[0] === a.g) || MODAL[3])[1]}`, valor: ef, texto: ef.toFixed(2).replace(".", ",") + "%", cor,
+        info: `${brl(a.taxa)} sobre ${brl(a.bruto)}` + (ct !== null ? ` · contratada ${ct.toFixed(2).replace(".", ",")}%` + (a.taxa - a.contr > 5 * CENT ? " <b style='color:var(--vermelho)'>acima do contrato</b>" : " <span style='color:var(--verde-esc)'>✓ dentro do contrato</span>") : "")};
+    });
+    const prox = [...ag.dias.entries()].sort().slice(0, 7);
+    const maxP = Math.max(...prox.map(([, v]) => v), 1);
+    out.push(`<div class='grade2i'><div class='painel'><h3>Taxa efetiva por adquirente</h3><p class='sub'>Quanto cada adquirente cobrou de fato, nos pagamentos já conferidos com o extrato.</p>${itensT.length ? barrasH(itensT, Math.max(...itensT.map(i => i.valor)) * 1.1) : "<p class='muted'>Sem pagamentos conferidos ainda.</p>"}</div>` +
+      `<div class='painel'><h3>Próximos recebimentos</h3><p class='sub'>O que as adquirentes devem depositar nos próximos dias. <a href='/agenda'>Agenda completa</a></p>` +
+      (prox.length ? barrasH(prox.map(([dd, v]) => ({rot: `${fmtData(dd)} · ${diaSem(dd)}`, valor: v, texto: brl(v), cor: "var(--azul3)"})), maxP)
+        : `<p class='muted'>Nada previsto para os próximos 30 dias com os arquivos enviados${ag.semExtrato.length ? `. Há ${ag.semExtrato.length} pagamento(s) vencido(s) sem extrato (${brl(soma(ag.semExtrato, x => x.esperado))}).` : "."}</p>`) + "</div></div>");
     out.push("<div class='box'><b>Importar arquivos</b><p class='muted'>Relatórios de vendas e recebíveis da Stone e da Cielo (CSV), comprovantes de pagamento da Stone (.xls), extrato da conta Stone (PDF) e extratos do Itaú e do Bradesco (OFX ou PDF). Pode mandar vários de uma vez e de meses diferentes; arquivos repetidos são ignorados.</p>" +
       "<form class='inline' method='post' action='/importar' enctype='multipart/form-data'><input type='file' name='arquivos' multiple required accept='.csv,.xls,.txt,.ofx,.pdf'><button>Importar e conciliar</button></form></div>");
-    out.push("<h2>Exceções pendentes por tipo</h2><table><tr><th>Tipo</th><th>Qtd</th><th>Impacto</th></tr>");
+    out.push("<h2>Exceções pendentes por tipo</h2><table><tr><th>Tipo</th><th class='n'>Qtd</th><th class='n'>Impacto</th></tr>");
     const tipos = Object.keys(p.por_tipo).sort((a, b) => ordemTipo(a) - ordemTipo(b));
     for (const t of tipos) out.push(`<tr><td><a href='/excecoes?tipo=${encodeURIComponent(t)}'>${esc(t)}</a></td><td class='n'>${p.por_tipo[t][0]}</td><td class='n'>${brl(p.por_tipo[t][1])}</td></tr>`);
     if (!tipos.length) out.push("<tr><td colspan='3'>Nenhuma exceção pendente.</td></tr>");
@@ -350,27 +463,29 @@ class App {
       "</select><select name='status'>" + opt("pendentes", status, "Pendentes") + opt("", status, "Todos") + Object.entries(STATUS_EXCECAO).map(([k, v]) => opt(k, status, v)).join("") +
       (this.empresa ? "</select>" : "</select><select name='cnpj'>" + opt("", cnpj, "Todas as empresas") + Object.entries(this.res.nomes).map(([c, n]) => opt(c, cnpj, n)).join("") + "</select>") +
       `<button>Filtrar</button><a href='/exportar/excecoes.csv?tipo=${encodeURIComponent(tipo)}&status=${encodeURIComponent(status)}&cnpj=${encodeURIComponent(cnpj)}'>baixar CSV</a></form>`;
-    const out = [filtro, `<p class='muted'>${linhas.length} exceção(ões)</p><table><tr><th>Data</th><th>Tipo</th><th>Empresa</th><th>Adq.</th><th>Descrição</th><th>Impacto</th><th>Status</th><th>Ação</th></tr>`];
-    const cls = {aberta: "dv", contestacao: "at", recuperada: "ok", resolvida: "ok", ignorada: "pv", auto: "ok"};
+    const colEmp = !this.empresa;
+    const out = [filtro, `<p class='muted'>${linhas.length} exceção(ões)</p><table><tr><th>Data</th><th>Tipo</th>${colEmp ? "<th>Empresa</th>" : ""}<th>Adq.</th><th>Descrição</th><th>Impacto</th><th>Status</th><th>Ação</th></tr>`];
+    const cls = {aberta: "dv", contestacao: "at", recuperada: "ok", manual: "ok", resolvida: "ok", ignorada: "pv", nao_aplica: "pv", auto: "ok"};
     for (const r of linhas.slice(0, 1000)) {
       const acoes = Object.entries(STATUS_EXCECAO).filter(([k]) => k !== "auto").map(([k, v]) => opt(k, r.status, v)).join("");
-      out.push(`<tr><td>${fmtData(r.data)}</td><td>${esc(r.tipo)}</td><td>${esc(this.res.nomes[r.cnpj] || "—")}</td><td>${esc(r.adquirente)}</td>` +
+      out.push(`<tr><td>${fmtData(r.data)}</td><td>${esc(r.tipo)}</td>${colEmp ? `<td>${esc(this.res.nomes[r.cnpj] || "—")}</td>` : ""}<td>${esc(titulo(r.adquirente))}</td>` +
         `<td>${esc(r.descricao)}<div class='muted'>${esc(r.referencia || "")}</div></td><td class='n'>${brl(r.impacto * CENT)}</td>` +
         `<td><span class='tag ${cls[r.status] || ""}'>${esc(STATUS_EXCECAO[r.status] || r.status)}</span>${r.nota ? `<div class='muted'>${esc(r.nota)}</div>` : ""}</td>` +
-        `<td><form class='inline' method='post' action='/excecoes/${r.id}'><select name='status'>${acoes}</select><input name='nota' placeholder='nota / motivo' size='14'>` +
-        `<input name='recuperado' placeholder='R$ recuperado' size='8'><button class='sec'>Salvar</button></form></td></tr>`);
+        `<td><form class='acao' method='post' action='/excecoes/${r.id}'><select name='status'>${acoes}</select><input name='nota' placeholder='Nota ou motivo'>` +
+        `<input name='recuperado' placeholder='R$ recuperado'><button class='sec' style='grid-column:1/-1'>Salvar</button></form></td></tr>`);
     }
     if (linhas.length > 1000) out.push(`<tr><td colspan='8' class='muted'>… mais ${linhas.length - 1000} no CSV.</td></tr>`);
     out.push("</table>");
     return this.pagina("Exceções", out.join(""), "/excecoes");
   }
   recebimentos() {
-    const out = ["<table><tr><th>Previsto</th><th>Empresa</th><th>Adquirente</th><th>Vendas</th><th>Esperado</th><th>Depositado</th><th>Diferença</th><th>Crédito</th><th>Status</th></tr>"];
+    const out = ["<p class='muted'>Clique na data para ver de quais vendas veio cada pagamento.</p><table><tr><th>Previsto</th><th>Empresa</th><th>Adquirente</th><th>Vendas</th><th>Esperado</th><th>Depositado</th><th>Diferença</th><th>Crédito</th><th>Status</th></tr>"];
+    const idx = new Map(this.res.recebimentos.map((r, i) => [r, i])), {qtd} = this.indices();
     const l = this.res.recebimentos.slice().sort((a, b) => a.data_prevista < b.data_prevista ? 1 : a.data_prevista > b.data_prevista ? -1 : 0);
     for (const x of l) {
       let cred = x.creditos.map(c => `${esc(c.banco)} ${esc(c.conta)} ${fmtDM(c.data)} ${brl(c.valor)}`).join("<br>");
       if (x.pagamento) { const p = x.pagamento; cred = `repasse ${esc(p.produto)} ${esc(p.bandeira)} <span class='muted'>${esc(p.id_pagamento)}</span>` + (cred ? `<br>${cred}` : ""); }
-      out.push(`<tr><td>${fmtData(x.data_prevista)}</td><td>${esc(this.res.nomes[x.cnpj] || "—")}</td><td>${esc(x.adquirente)}</td><td class='n'>${x.qtd_vendas}</td>` +
+      out.push(`<tr><td><a href='/deposito?i=${idx.get(x)}'>${fmtData(x.data_prevista)}</a></td><td>${esc(this.res.nomes[x.cnpj] || "—")}</td><td>${esc(x.adquirente)}</td><td class='n'>${qtd.get(idx.get(x)) || x.qtd_vendas || "—"}</td>` +
         `<td class='n'>${brl(x.esperado)}</td><td class='n'>${brl(x.depositado)}</td><td class='n'>${brl(x.diferenca)}</td><td class='muted'>${cred || "—"}</td>` +
         `<td><span class='tag ${CLASSE[x.status] || ""}'>${esc(x.status)}</span></td></tr>`);
     }
@@ -484,6 +599,213 @@ class App {
     out.push("</table>");
     return this.pagina("Auditoria", out.join(""), "/auditoria");
   }
+  // ---- recuperômetro: dinheiro que voltou por causa da conciliação
+  recuperometro(compacto = false) {
+    const ex = this.banco.excecoes.filter(x => !this.empresa || x.cnpj === this.empresa);
+    const mes = hojeLocal().slice(0, 7);
+    const rec = ex.filter(x => x.status === "recuperada");
+    const total = soma(rec, x => x.recuperado * CENT), noMes = soma(rec.filter(x => String(x.atualizada_em || "").slice(0, 7) === mes), x => x.recuperado * CENT);
+    const cont = ex.filter(x => x.status === "contestacao"), emCont = soma(cont, x => Math.max(0, x.impacto) * CENT);
+    const abertas = soma(ex.filter(x => x.status === "aberta"), x => Math.max(0, x.impacto) * CENT);
+    const css = "background:linear-gradient(90deg,var(--azul),#0b3a73);color:#fff;border-radius:12px;padding:16px 20px;margin:0 0 16px;display:flex;flex-wrap:wrap;gap:22px;align-items:center";
+    const item = (r, v, sub) => `<div><div style='font-size:12px;color:#c9d6ea'>${r}</div><div style='font:700 22px Montserrat,Inter,sans-serif'>${v}</div>${sub ? `<div style='font-size:12px;color:#c9d6ea'>${sub}</div>` : ""}</div>`;
+    return `<div style='${css}'><div style='font:700 15px Montserrat,Inter,sans-serif;color:#9be070;margin-right:6px'>Recuperômetro</div>` +
+      item("Recuperado acumulado", brl(total), `${rec.length} caso(s)`) + item("Recuperado neste mês", brl(noMes), "") +
+      item("Em contestação", brl(emCont), `${cont.length} caso(s)`) + item("A cobrar (abertas)", brl(abertas), "") +
+      (compacto ? "" : "<div style='margin-left:auto;font-size:11.5px;line-height:1.4;color:#c9d6ea;max-width:300px'>Marque a exceção como <b>Valor recuperado</b> e informe o valor quando a adquirente devolver o dinheiro.</div>") + "</div>";
+  }
+  // ---- ligação venda → depósito, data prevista e conta de destino
+  indices() {
+    if (this._idx && this._idx.res === this.res) return this._idx;
+    const res = this.res, pr = (p) => p === "debito" ? "debito" : "credito";
+    const chaveR = new Map();
+    res.recebimentos.forEach((r, i) => {
+      const k = r.pagamento ? tupla(r.adquirente, r.cnpj, r.data_prevista, r.pagamento.bandeira, pr(r.pagamento.produto)) : tupla(r.adquirente, r.cnpj, r.data_prevista);
+      if (!chaveR.has(k)) chaveR.set(k, []); chaveR.get(k).push(i);
+    });
+    const dp = new Map(), receb = new Map(), gemeas = new Map(), qtd = new Map();
+    const chaveV = (v) => tupla(v.adquirente, v.data_venda, v.id_transacao || v.nsu || "", v.parcela || 1, v.bruto);
+    const daVenda = new Map(); // linha do relatório de recebíveis -> venda original (tem autorização e cartão)
+    for (const [v, d] of res.base) {
+      dp.set(v, d); gemeas.set(chaveV(v), v);
+      if (v.produto === "pix") continue;
+      const ks = [tupla(v.adquirente, v.cnpj, d, v.bandeira, pr(v.produto)), tupla(v.adquirente, v.cnpj, d)];
+      for (const k of ks) if (chaveR.has(k)) { receb.set(v, chaveR.get(k)); for (const i of chaveR.get(k)) qtd.set(i, (qtd.get(i) || 0) + 1); break; }
+    }
+    // a venda do relatório de vendas pode ter sido trocada pela linha do relatório de recebíveis: acha a "gêmea"
+    for (const v of res.vendas) if (!dp.has(v)) { const g = gemeas.get(chaveV(v)); if (g) { dp.set(v, dp.get(g)); daVenda.set(g, v); if (receb.has(g)) receb.set(v, receb.get(g)); } }
+    const contas = new Map(); // adquirente|cnpj -> conta mais usada
+    for (const r of res.recebimentos) for (const c of r.creditos) {
+      const k = tupla(r.adquirente, r.cnpj), nome = `${titulo(c.banco || "")} ${c.conta || ""}`.trim();
+      if (!contas.has(k)) contas.set(k, new Map());
+      contas.get(k).set(nome, (contas.get(k).get(nome) || 0) + 1);
+    }
+    const contaDe = (adq, cnpj) => { const m = contas.get(tupla(adq, cnpj)); return m ? [...m.entries()].sort((a, b) => b[1] - a[1])[0][0] : "conta não identificada"; };
+    this._idx = {res, dp, receb, contaDe, qtd, daVenda};
+    return this._idx;
+  }
+  previsto(v) { // data em que a venda deve ser paga
+    const {dp} = this.indices();
+    if (dp.has(v)) return dp.get(v);
+    if (v.data_prevista) return v.data_prevista;
+    const t = this.res.cfg.taxaPara(v.adquirente, v.produto, v.bandeira, v.cnpj, v.parcelas || 1, v.data_venda);
+    return t ? t.dataPagamento(v.data_venda, v.parcela || 1) : null;
+  }
+  // ---- agenda de recebíveis
+  agendaDados(de, dias) {
+    const ate = PM.somarDias(de, dias - 1), {contaDe} = this.indices(), linhas = new Map(), dias_ = new Map(), bancos = new Map(), porModal = new Map();
+    let total = 0, n = 0;
+    for (const v of this.res.vendas) {
+      if (v.produto === "pix") continue;
+      if (v.fonte === "recebivel" && !["aluguel", "ajuste"].includes(v.produto)) continue;
+      const d = this.previsto(v);
+      if (!d || d < de || d > ate) continue;
+      const conta = contaDe(v.adquirente, v.cnpj), k = tupla(d, conta, v.adquirente, v.bandeira, v.produto), g = grupoModal(v.produto);
+      if (!linhas.has(k)) linhas.set(k, {d, conta, adq: v.adquirente, band: v.bandeira, prod: v.produto, qtd: 0, bruto: 0, liq: 0});
+      const l = linhas.get(k); l.qtd++; l.bruto += v.bruto; l.liq += v.liquido;
+      dias_.set(d, (dias_.get(d) || 0) + v.liquido); bancos.set(conta, (bancos.get(conta) || 0) + v.liquido); total += v.liquido; n++;
+      const km = tupla(d, ["aluguel", "ajuste"].includes(v.produto) || v.bruto < 0 ? "outros" : g); porModal.set(km, (porModal.get(km) || 0) + v.liquido);
+    }
+    const semExtrato = this.res.recebimentos.filter(r => r.status === S.PREVISTO && r.data_prevista < de);
+    return {de, ate, linhas, dias: dias_, bancos, total, n, semExtrato, porModal};
+  }
+  agenda(q = {}) {
+    const de = PM.data(q.de || "") || hojeLocal(), dias = Math.min(90, Math.max(1, +(q.dias || 30)));
+    const A = this.agendaDados(de, dias), {ate, linhas, bancos, total, n, semExtrato} = A, dias_ = A.dias;
+    const prox = (k) => soma([...dias_.entries()].filter(([d]) => d <= PM.somarDias(de, k - 1)), ([, x]) => x);
+    const out = [`<div class='box'><b>Agenda de recebíveis</b><p class='muted'>O que as adquirentes devem depositar de ${fmtData(de)} a ${fmtData(ate)}, pelos relatórios de vendas e recebíveis enviados. ` +
+      "Vendas a crédito sem data informada usam o prazo contratado. Valores líquidos (já sem a taxa).</p>" +
+      `<form method='get' action='/agenda' class='inline'>A partir de <input type='date' name='de' value='${de}'> por <select name='dias'>` +
+      [7, 15, 30, 60, 90].map(x => `<option value='${x}'${x === dias ? " selected" : ""}>${x} dias</option>`).join("") + "</select><button class='sec'>Ver</button></form></div>"];
+    out.push("<div class='cards'>" + [["Próximos 7 dias", brl(prox(7)), "destaque"], ["Próximos 15 dias", brl(prox(15)), ""], [`Total em ${dias} dias`, brl(total), ""], ["Vendas na agenda", milhar(n), ""]]
+      .map(([a, b, c]) => `<div class='kpi ${c}'><div class='r'>${a}</div><div class='v'>${b}</div></div>`).join("") + "</div>");
+    if (semExtrato.length) out.push(`<div class='msg erro'>${semExtrato.length} pagamento(s) já vencidos (${brl(soma(semExtrato, r => r.esperado))}) ainda não têm extrato bancário que cubra a data. Envie os extratos para conferir. <a href='/recebimentos'>Ver recebimentos</a></div>`);
+    if (!n) out.push("<p class='muted'>Nada previsto neste período com os arquivos enviados. Para a agenda ficar completa, envie os relatórios de vendas e recebíveis mais recentes.</p>");
+    else {
+      const ds = []; for (let d = de; d <= ate; d = PM.somarDias(d, 1)) ds.push(d);
+      const series = MODAL.map(x => x[0] === "outros" ? ["outros", "Ajustes e descontos", x[2]] : x).filter(([k]) => ds.some(d => A.porModal.get(tupla(d, k))) && k !== "pix");
+      const tot = {}; for (const [k] of series) tot[k] = soma(ds, d => A.porModal.get(tupla(d, k)) || 0);
+      out.push(`<div class='painel'><h3>Recebimentos previstos por dia</h3><p class='sub'>Valor líquido que deve cair em conta, por modalidade.</p>${legenda(series, tot)}${colunas(ds, series, (d, k) => A.porModal.get(tupla(d, k)) || 0, {largura: 1000, altura: 280})}</div>`);
+      const contas = [...bancos.keys()].sort();
+      out.push("<h2>Por dia e conta</h2><div style='overflow-x:auto'><table><tr><th>Data</th>" + contas.map(c => `<th class='n'>${esc(c)}</th>`).join("") + "<th class='n'>Total do dia</th></tr>");
+      const porDia = new Map();
+      for (const l of linhas.values()) { if (!porDia.has(l.d)) porDia.set(l.d, new Map()); const m = porDia.get(l.d); m.set(l.conta, (m.get(l.conta) || 0) + l.liq); }
+      for (const d of [...porDia.keys()].sort()) {
+        const m = porDia.get(d);
+        out.push(`<tr><td>${fmtData(d)} <span class='muted'>${diaSem(d)}</span></td>` + contas.map(c => `<td class='n'>${m.has(c) ? brl(m.get(c)) : "—"}</td>`).join("") + `<td class='n'><b>${brl(dias_.get(d))}</b></td></tr>`);
+      }
+      out.push("<tr><td><b>Total</b></td>" + contas.map(c => `<td class='n'><b>${brl(bancos.get(c))}</b></td>`).join("") + `<td class='n'><b>${brl(total)}</b></td></tr></table></div>`);
+      out.push("<h2>Detalhe por adquirente e bandeira</h2><table><tr><th>Data</th><th>Conta</th><th>Adquirente</th><th>Bandeira</th><th>Modalidade</th><th class='n'>Vendas</th><th class='n'>Bruto</th><th class='n'>Líquido</th></tr>");
+      for (const l of [...linhas.values()].sort((a, b) => PM.cmp([a.d, a.conta, a.adq, a.band], [b.d, b.conta, b.adq, b.band])))
+        out.push(`<tr><td>${fmtData(l.d)}</td><td>${esc(l.conta)}</td><td>${esc(titulo(l.adq))}</td><td>${esc(titulo(l.band))}</td><td>${esc(NOME_PRODUTO[l.prod] || l.prod)}</td>` +
+          `<td class='n'>${l.qtd}</td><td class='n'>${brl(l.bruto)}</td><td class='n'>${brl(l.liq)}</td></tr>`);
+      out.push("</table>");
+    }
+    return this.pagina("Agenda de recebíveis", out.join(""), "/agenda");
+  }
+  // ---- detalhe de um depósito
+  deposito(q = {}) {
+    const i = +q.i, r = this.res.recebimentos[i];
+    if (!r) return this.pagina("Depósito", "<p>Depósito não encontrado. <a href='/recebimentos'>Voltar aos recebimentos</a></p>", "/recebimentos");
+    const {receb} = this.indices();
+    const vendas = this.res.base.map(([v]) => v).filter(v => (receb.get(v) || []).includes(i)).sort((a, b) => PM.cmp([a.data_venda, a.bandeira, a.nsu || ""], [b.data_venda, b.bandeira, b.nsu || ""]));
+    const pos = vendas.filter(v => v.bruto > 0 && !["aluguel", "ajuste"].includes(v.produto)), canc = vendas.filter(v => v.bruto < 0 && !["aluguel", "ajuste"].includes(v.produto));
+    const alug = vendas.filter(v => v.produto === "aluguel"), ajus = vendas.filter(v => v.produto === "ajuste");
+    const bruto = soma(pos, v => v.bruto), taxas = soma(pos, v => v.taxa_cobrada), liq = soma(vendas, v => v.liquido);
+    const out = ["<p><a href='/recebimentos'>← recebimentos</a></p>"];
+    const p = r.pagamento;
+    out.push(`<div class='box'><b>${esc(titulo(r.adquirente))} · previsto para ${fmtData(r.data_prevista)}</b> <span class='tag ${CLASSE[r.status] || ""}'>${esc(r.status)}</span>` +
+      `<p class='muted'>${esc(this.res.nomes[r.cnpj] || "—")} · ${fmtCnpj(r.cnpj)}${p ? ` · repasse ${esc(NOME_PRODUTO[p.produto] || p.produto)} ${esc(titulo(p.bandeira))} nº ${esc(p.id_pagamento || "—")}` : ""}</p>`);
+    out.push("<table class='ponte'>" + [["Vendas (bruto)", `${brl(bruto)} · ${pos.length} vendas`, ""], ["Taxas", `− ${brl(taxas)} (${pct(taxas, bruto)})`, "alerta"],
+      ...(canc.length ? [["Cancelamentos e estornos", `− ${brl(-soma(canc, v => v.liquido))} · ${canc.length}`, "alerta"]] : []),
+      ...(alug.length ? [["Aluguel de máquina", `− ${brl(-soma(alug, v => v.liquido))}`, "alerta"]] : []),
+      ...(ajus.length ? [["Outros ajustes", brl(soma(ajus, v => v.liquido)), "alerta"]] : []),
+      ["Líquido das vendas", brl(liq), ""], ["Esperado pela adquirente", brl(r.esperado), ""], ["Depositado", brl(r.depositado), ""], ["Diferença", brl(r.diferenca), Math.abs(r.diferenca) > 5 * CENT ? "alerta" : ""]]
+      .map(([a, b, c]) => `<tr class='${c}'><td>${esc(a)}</td><td class='n'>${esc(b)}</td></tr>`).join("") + "</table>");
+    if (r.creditos.length) out.push("<h2>Crédito no extrato</h2><table><tr><th>Data</th><th>Banco</th><th>Conta</th><th>Histórico</th><th>Valor</th></tr>" +
+      r.creditos.map(c => `<tr><td>${fmtData(c.data)}</td><td>${esc(titulo(c.banco || ""))}</td><td>${esc(c.conta || "")}</td><td>${esc(c.descricao || "")}</td><td class='n'>${brl(c.valor)}</td></tr>`).join("") + "</table>");
+    else out.push(`<p class='muted'>${r.status === S.PREVISTO ? "Ainda não há extrato bancário que cubra esta data." : "Nenhum crédito do extrato foi ligado a este pagamento."}</p>`);
+    out.push("</div>");
+    if (!vendas.length) out.push("<p class='muted'>As vendas deste pagamento não estão nos relatórios enviados (provavelmente são de um mês anterior). Envie o relatório de vendas do período para ver a composição.</p>");
+    else {
+      out.push(`<h2>Vendas que formam este pagamento (${vendas.length})</h2>` + this.tabelaVendas(vendas.slice(0, 1500)));
+      if (vendas.length > 1500) out.push(`<p class='muted'>… mais ${vendas.length - 1500} vendas.</p>`);
+    }
+    return this.pagina("Detalhe do depósito", out.join(""), "/recebimentos");
+  }
+  tabelaVendas(vendas, comDeposito = false) {
+    const {receb, daVenda} = this.indices(), res = this.res;
+    vendas = vendas.map(v => { const o = daVenda.get(v); return o ? Object.assign({}, v, {autorizacao: v.autorizacao || o.autorizacao, cartao: v.cartao || o.cartao, nsu: v.nsu || o.nsu, _orig: v}) : v; });
+    const out = ["<div style='overflow-x:auto'><table><tr><th>Venda</th><th>Bandeira</th><th>Modalidade</th><th>Parc.</th><th>NSU</th><th>Autorização</th><th>Cartão</th><th>Bruto</th><th>Taxa</th><th>%</th><th>Contratada</th><th>Líquido</th>" +
+      (comDeposito ? "<th>Pagamento</th>" : "") + "</tr>"];
+    for (const v of vendas) {
+      const t = ["aluguel", "ajuste"].includes(v.produto) ? null : res.cfg.taxaPara(v.adquirente, v.produto, v.bandeira, v.cnpj, v.parcelas || 1, v.data_venda);
+      const efet = v.bruto ? razao(v.taxa_cobrada, v.bruto) : null;
+      const acima = t && v.bruto > 0 && v.taxa_cobrada - PM.taxaSobre(v.bruto, t.taxa, t.tarifa) > res.cfg.tolerancia_taxa;
+      let dep = "";
+      if (comDeposito) {
+        const is = receb.get(v._orig || v) || [], d = this.previsto(v._orig || v);
+        dep = is.length ? is.map(i => { const r = res.recebimentos[i]; return `<a href='/deposito?i=${i}'>${fmtData(r.data_prevista)}</a> <span class='tag ${CLASSE[r.status] || ""}'>${esc(r.status)}</span>`; }).join("<br>")
+          : (v.produto === "pix" ? (res.pix_casados.has(v._orig || v) ? "<span class='tag ok'>Pix na conta</span>" : "<span class='tag dv'>Pix não encontrado</span>") : (d ? `previsto ${fmtData(d)}` : "—"));
+      }
+      out.push(`<tr${acima ? " class='alerta'" : ""}><td>${fmtData(v.data_venda)}${v.descricao_extra ? `<div class='muted'>${esc(v.descricao_extra)}</div>` : ""}</td><td>${esc(titulo(v.bandeira || ""))}</td>` +
+        `<td>${esc(NOME_PRODUTO[v.produto] || titulo(v.produto || ""))}</td><td class='n'>${v.parcelas > 1 ? `${v.parcela}/${v.parcelas}` : "1x"}</td><td>${esc(v.nsu || "")}</td><td>${esc(v.autorizacao || "")}</td>` +
+        `<td style='white-space:nowrap'>${esc(v.cartao || "")}</td><td class='n'>${brl(v.bruto)}</td><td class='n'>${brl(v.taxa_cobrada)}</td><td class='n'>${efet !== null ? efet.replace(".", ",") + "%" : "—"}</td>` +
+        `<td class='n'>${t ? esc(String(t.taxa).replace(".", ",")) + "%" : "—"}</td><td class='n'>${brl(v.liquido)}</td>${comDeposito ? `<td>${dep}</td>` : ""}</tr>`);
+    }
+    out.push("</table></div>");
+    return out.join("");
+  }
+  // ---- busca de transação
+  busca(q = {}) {
+    const termo = String(q.q || "").trim(), dataQ = PM.data(q.data || "") || null;
+    const out = [`<div class='box'><b>Buscar venda</b><p class='muted'>Digite o NSU, o código de autorização, os 4 últimos dígitos do cartão ou o valor (ex.: 150,00). Pode limitar pela data da venda.</p>` +
+      `<form method='get' action='/busca' class='inline'><input name='q' value='${esc(termo)}' placeholder='NSU, autorização, cartão ou valor' style='min-width:260px'>` +
+      `<input type='date' name='data' value='${esc(dataQ || "")}'><button>Buscar</button></form></div>`];
+    if (termo || dataQ) {
+      const dig = soDigitos(termo), valor = /^\d{1,3}(\.\d{3})*,\d{2}$|^\d+([.,]\d{1,2})?$/.test(termo.replace(/^R\$\s*/, "")) ? (() => { try { return dinheiro(termo.replace(/^R\$\s*/, "")); } catch (e) { return null; } })() : null;
+      const achou = this.res.vendas.filter(v => {
+        if (dataQ && v.data_venda !== dataQ) return false;
+        if (!termo) return true;
+        if (dig && (soDigitos(v.nsu || "") === dig || soDigitos(v.id_transacao || "") === dig || String(v.autorizacao || "").toUpperCase() === termo.toUpperCase()
+          || (dig.length === 4 && soDigitos(v.cartao || "").endsWith(dig)) || (dig.length >= 6 && soDigitos(v.nsu || "").endsWith(dig)))) return true;
+        if (!dig && String(v.autorizacao || "").toUpperCase() === termo.toUpperCase()) return true;
+        return valor !== null && (Math.abs(v.bruto) === Math.abs(valor) || Math.abs(v.liquido - valor) < CENT / 2);
+      });
+      out.push(`<p class='muted'>${achou.length} venda(s) encontrada(s)${achou.length > 300 ? " (mostrando 300; refine pela data)" : ""}.</p>`);
+      if (achou.length) out.push(this.tabelaVendas(achou.slice(0, 300), true));
+    }
+    return this.pagina("Busca", out.join(""), "/busca");
+  }
+  // ---- ajustes: aluguel, cancelamentos e outros descontos
+  ajustes(q = {}) {
+    const motivo = (v) => v.produto === "aluguel" ? "Aluguel de máquina" : v.produto === "ajuste" ? "Outros ajustes" : "Cancelamento ou estorno";
+    const itens = this.res.vendas.filter(v => ["aluguel", "ajuste"].includes(v.produto) || v.bruto < 0)
+      .map(v => ({v, d: this.previsto(v) || v.data_venda, m: motivo(v)})).sort((a, b) => PM.cmp([b.d, a.m], [a.d, b.m]));
+    const exc = new Map();
+    for (const x of this.banco.excecoes) if ([T.ALUGUEL, T.ESTORNO].includes(x.tipo)) exc.set(`${x.adquirente}|${x.data}`, x);
+    const porMes = new Map();
+    for (const it of itens) { const k = it.d.slice(0, 7); if (!porMes.has(k)) porMes.set(k, new Map()); const m = porMes.get(k); m.set(it.m, (m.get(it.m) || [0, 0])); m.get(it.m)[0]++; m.get(it.m)[1] += -it.v.liquido; }
+    const motivos = ["Aluguel de máquina", "Cancelamento ou estorno", "Outros ajustes"];
+    const out = ["<div class='box'><b>Ajustes descontados dos pagamentos</b><p class='muted'>Tudo o que a adquirente descontou além da taxa: aluguel de maquininha, cancelamentos, chargebacks e outros débitos. Confira se cada um tem motivo. Se não tiver, conteste pela tela de Exceções.</p></div>"];
+    if (!itens.length) out.push("<p class='muted'>Nenhum ajuste nos arquivos enviados.</p>");
+    else {
+      out.push("<h2>Por mês</h2><table><tr><th>Mês</th>" + motivos.map(m => `<th>${m}</th>`).join("") + "<th>Total descontado</th></tr>");
+      for (const mes of [...porMes.keys()].sort().reverse()) {
+        const m = porMes.get(mes), tot = soma([...m.values()], x => x[1]);
+        out.push(`<tr><td>${esc(nomeMes(mes))}</td>` + motivos.map(x => `<td class='n'>${m.has(x) ? `${brl(m.get(x)[1])} <span class='muted'>(${m.get(x)[0]})</span>` : "—"}</td>`).join("") + `<td class='n'><b>${brl(tot)}</b></td></tr>`);
+      }
+      out.push("</table><h2>Lançamentos</h2><div style='overflow-x:auto'><table><tr><th>Descontado em</th><th>Venda</th><th>Adquirente</th><th>Motivo</th><th>Bandeira</th><th>Detalhe</th><th>NSU</th><th>Valor</th><th>Exceção</th></tr>");
+      for (const {v, d, m} of itens.slice(0, 1000)) {
+        const x = exc.get(`${v.adquirente}|${d}`) || exc.get(`${v.adquirente}|${v.data_venda}`);
+        out.push(`<tr><td>${fmtData(d)}</td><td>${fmtData(v.data_venda)}</td><td>${esc(titulo(v.adquirente))}</td><td>${esc(m)}</td><td>${esc(titulo(v.bandeira || ""))}</td>` +
+          `<td>${esc(v.descricao_extra || "")}</td><td>${esc(v.nsu || "")}</td><td class='n'>${brl(-v.liquido)}</td>` +
+          `<td>${x ? `<a href='/excecoes?status=&tipo=${encodeURIComponent(x.tipo)}'><span class='tag ${x.status === "aberta" ? "dv" : "ok"}'>${esc(STATUS_EXCECAO[x.status] || x.status)}</span></a>` : "—"}</td></tr>`);
+      }
+      out.push("</table></div>");
+    }
+    return this.pagina("Ajustes", out.join(""), "/ajustes");
+  }
   // ---- histórico mês a mês (mês = mês em que o dinheiro deveria cair na conta)
   chaveFech(mes) { return `${this.empresa || "grupo"}_${mes}`; }
   resMes(mes) {
@@ -537,7 +859,7 @@ class App {
     if (x.pend) topo.push(`<p class='muted'>Ainda há ${x.pend} pagamento(s) previstos neste mês sem extrato que cubra a data. Envie os extratos para concluir.</p>`);
     topo.push(`<div style='display:flex;gap:10px;flex-wrap:wrap;align-items:center'><form method='post' action='/meses/${mes}/fechar' style='margin:0'><button>${f ? "Fechar de novo (substitui a cópia guardada)" : "Fechar mês e guardar o relatório"}</button></form> ` +
       "<button type='button' id='baixarRel'>Baixar relatório do mês (HTML)</button></div></div>");
-    return this.pagina("Conciliação de " + nomeMes(mes), topo.join("") + this.relatorio(x.rm, "Vendas pagas no mês"), "/meses");
+    return this.pagina("Conciliação de " + nomeMes(mes), topo.join("") + this.recuperometro(true) + this.relatorio(x.rm, "Vendas pagas no mês"), "/meses");
   }
   fechar(mes, usuario, assetId) {
     const x = this.numerosMes(mes), antes = this.fechamentos.get(this.chaveFech(mes));
@@ -564,7 +886,7 @@ class App {
     const cards = [[rotuloVendas, milhar(s.vendas), ""], ["Valor bruto", brl(s.bruto), ""], ["Taxas cobradas", brl(s.taxas), ""],
       ["Líquido esperado (vencido)", brl(s.esperado_vencido), ""], ["Depositado no banco", brl(s.depositado), ""], ["A receber (futuro)", brl(s.a_receber), ""], ["Valor em risco", brl(perda), "alerta"]];
     const out = [`<p class='muted'>Vendas de ${periodo} · ${res.creditos.length} créditos bancários ${res.mes ? "no mês" : "lidos"}</p><div class='cards'>`,
-      ...cards.map(([a, b, c]) => `<div class='card ${c}'><div class='r'>${esc(a)}</div><div class='v'>${esc(b)}</div></div>`), "</div>", secaoTaxas(res)];
+      ...cards.map(([a, b, c]) => `<div class='card ${c}'><div class='r'>${esc(a)}</div><div class='v'>${esc(b)}</div></div>`), "</div>", secaoModalidades(res), secaoTaxas(res)];
     out.push("<h2>Ocorrências por tipo</h2><table><tr><th>Tipo</th><th>Qtd</th><th>Impacto</th></tr>");
     const tipos = Object.keys(s.por_tipo).sort((a, b) => ordemTipo(a) - ordemTipo(b));
     for (const t of tipos) out.push(`<tr><td>${esc(t)}</td><td class='n'>${s.por_tipo[t][0]}</td><td class='n'>${brl(s.por_tipo[t][1])}</td></tr>`);
@@ -615,6 +937,8 @@ class App {
       if (this.empresa === null && caminho !== "/cadastro") return {corpo: this.entrar()};
       if (rotas[caminho]) return {corpo: rotas[caminho]()};
       if (caminho === "/meses") return {corpo: this.meses()};
+      const extra = {"/agenda": () => this.agenda(q), "/deposito": () => this.deposito(q), "/busca": () => this.busca(q), "/ajustes": () => this.ajustes(q)};
+      if (extra[caminho]) return {corpo: extra[caminho]()};
       const m = caminho.match(/^\/meses\/(\d{4}-\d{2})$/);
       if (m) return {corpo: this.mesPagina(m[1])};
       if (caminho === "/exportar/excecoes.csv") return {baixar: "excecoes.csv", corpo: this.csvExcecoes(q)};
