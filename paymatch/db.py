@@ -18,13 +18,14 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from .models import CreditoBancario, Venda
+from .models import CreditoBancario, PagamentoAdquirente, Venda
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS arquivos (
     id INTEGER PRIMARY KEY, nome TEXT NOT NULL, tipo TEXT NOT NULL, sha256 TEXT NOT NULL UNIQUE,
     importado_em TEXT NOT NULL, usuario TEXT, linhas INTEGER, novos INTEGER, conteudo BLOB
 );
+-- valores de vendas em milionésimos de real; créditos e exceções em centavos
 CREATE TABLE IF NOT EXISTS vendas (
     id INTEGER PRIMARY KEY, arquivo_id INTEGER REFERENCES arquivos(id), chave TEXT NOT NULL UNIQUE,
     adquirente TEXT, estabelecimento TEXT, data_venda TEXT, bandeira TEXT, produto TEXT,
@@ -35,13 +36,25 @@ CREATE INDEX IF NOT EXISTS ix_vendas_data ON vendas(data_venda);
 CREATE TABLE IF NOT EXISTS creditos (
     id INTEGER PRIMARY KEY, arquivo_id INTEGER REFERENCES arquivos(id), chave TEXT NOT NULL UNIQUE,
     banco TEXT, conta TEXT, data TEXT, valor INTEGER, descricao TEXT, fitid TEXT, adquirente TEXT,
-    origem TEXT
+    origem TEXT, bandeira TEXT DEFAULT '', produto TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS pagamentos (
+    id INTEGER PRIMARY KEY, arquivo_id INTEGER REFERENCES arquivos(id), chave TEXT NOT NULL UNIQUE,
+    adquirente TEXT, estabelecimento TEXT, cnpj TEXT, data_vencimento TEXT, data_pagamento TEXT,
+    valor INTEGER, bandeira TEXT, produto TEXT, banco TEXT, agencia TEXT, conta TEXT,
+    id_pagamento TEXT, status TEXT, origem TEXT
 );
 CREATE TABLE IF NOT EXISTS excecoes (
     id INTEGER PRIMARY KEY, chave TEXT NOT NULL UNIQUE, tipo TEXT, adquirente TEXT, cnpj TEXT,
     data TEXT, descricao TEXT, impacto INTEGER, referencia TEXT,
     status TEXT NOT NULL DEFAULT 'aberta', nota TEXT DEFAULT '', recuperado INTEGER DEFAULT 0,
     criada_em TEXT, atualizada_em TEXT, vista_em TEXT
+);
+CREATE TABLE IF NOT EXISTS taxas (
+    id INTEGER PRIMARY KEY, adquirente TEXT NOT NULL, produto TEXT NOT NULL, bandeira TEXT NOT NULL,
+    cnpj TEXT NOT NULL DEFAULT '*', parcelas_min INTEGER NOT NULL, parcelas_max INTEGER NOT NULL,
+    taxa TEXT NOT NULL, tarifa TEXT NOT NULL DEFAULT '0', prazo INTEGER NOT NULL, prazo_tipo TEXT NOT NULL,
+    vigente_de TEXT, vigente_ate TEXT, criada_em TEXT, usuario TEXT
 );
 CREATE TABLE IF NOT EXISTS auditoria (
     id INTEGER PRIMARY KEY, quando TEXT, usuario TEXT, acao TEXT, alvo TEXT, antes TEXT, depois TEXT
@@ -66,6 +79,15 @@ def _dec(c: int) -> Decimal:
     return Decimal(c) / 100
 
 
+def _micro(v: Decimal) -> int:
+    """Vendas guardam 6 casas (a Stone informa líquido com 6 casas por venda)."""
+    return int((v * 1_000_000).to_integral_value())
+
+
+def _demicro(c: int) -> Decimal:
+    return (Decimal(c) / 1_000_000).normalize() if c else Decimal(0)
+
+
 def _agora() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -75,6 +97,16 @@ class Banco:
         self.con = sqlite3.connect(str(caminho), check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(ESQUEMA)
+        for coluna, tipo in (("bandeira", "TEXT DEFAULT ''"), ("produto", "TEXT DEFAULT ''"),
+                             ("tarifa", "INTEGER DEFAULT 0")):  # bancos criados em versões anteriores
+            try:
+                self.con.execute(f"ALTER TABLE creditos ADD COLUMN {coluna} {tipo}")
+            except sqlite3.OperationalError:
+                pass
+        try:
+            self.con.execute("ALTER TABLE vendas ADD COLUMN fonte TEXT DEFAULT 'venda'")
+        except sqlite3.OperationalError:
+            pass
 
     # ---------------- importação ----------------
     def ja_importado(self, conteudo: bytes) -> sqlite3.Row | None:
@@ -82,16 +114,18 @@ class Banco:
         return self.con.execute("SELECT * FROM arquivos WHERE sha256=?", (h,)).fetchone()
 
     def registrar_arquivo(self, nome: str, tipo: str, conteudo: bytes, registros: list,
-                          usuario: str = "") -> tuple[int, int]:
-        """Grava arquivo + registros. Devolve (lidos, novos). Idempotente."""
-        if self.ja_importado(conteudo):
+                          usuario: str = "", sha: str | None = None, quando: str | None = None,
+                          auditar: bool = True) -> tuple[int, int]:
+        """Grava arquivo + registros. Devolve (lidos, novos). Idempotente.
+        Na versão do navegador o arquivo original fica guardado fora (conteudo vazio + sha)."""
+        sha = sha or hashlib.sha256(conteudo).hexdigest()
+        if self.con.execute("SELECT 1 FROM arquivos WHERE sha256=?", (sha,)).fetchone():
             return len(registros), 0
         with self.con:
             cur = self.con.execute(
                 "INSERT INTO arquivos(nome,tipo,sha256,importado_em,usuario,linhas,conteudo) "
                 "VALUES(?,?,?,?,?,?,?)",
-                (nome, tipo, hashlib.sha256(conteudo).hexdigest(), _agora(), usuario,
-                 len(registros), conteudo))
+                (nome, tipo, sha, quando or _agora(), usuario, len(registros), conteudo))
             arq = cur.lastrowid
             novos = 0
             vistos: Counter = Counter()
@@ -99,31 +133,48 @@ class Banco:
                 if isinstance(r, Venda):
                     base = "|".join(str(x) for x in (
                         r.adquirente, r.estabelecimento, r.data_venda, r.id_transacao, r.nsu,
-                        r.autorizacao, r.parcela, r.bruto, r.liquido))
+                        r.autorizacao, r.parcela, r.bruto, r.liquido)) + ("" if r.fonte == "venda" else f"|{r.fonte}")
                     vistos[base] += 1
                     chave = hashlib.sha1(f"{base}#{vistos[base]}".encode()).hexdigest()
                     cur = self.con.execute(
                         "INSERT OR IGNORE INTO vendas(arquivo_id,chave,adquirente,estabelecimento,"
                         "data_venda,bandeira,produto,parcelas,parcela,bruto,taxa,liquido,data_prevista,"
-                        "nsu,autorizacao,id_transacao,cartao,origem) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "nsu,autorizacao,id_transacao,cartao,origem,fonte) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (arq, chave, r.adquirente, r.estabelecimento, r.data_venda.isoformat(),
-                         r.bandeira, r.produto, r.parcelas, r.parcela, _cent(r.bruto),
-                         _cent(r.taxa_cobrada), _cent(r.liquido),
+                         r.bandeira, r.produto, r.parcelas, r.parcela, _micro(r.bruto),
+                         _micro(r.taxa_cobrada), _micro(r.liquido),
                          r.data_prevista.isoformat() if r.data_prevista else None, r.nsu,
-                         r.autorizacao, r.id_transacao, r.cartao, r.origem))
+                         r.autorizacao, r.id_transacao, r.cartao, r.origem, r.fonte))
+                elif isinstance(r, PagamentoAdquirente):
+                    base = f"{r.adquirente}|{r.id_pagamento}|{r.bandeira}|{r.produto}|{r.valor}"
+                    vistos[base] += 1
+                    chave = hashlib.sha1(f"{base}#{vistos[base]}".encode()).hexdigest()
+                    # um repasse pode mudar de status (programado → pago): fica a versão mais nova
+                    self.con.execute("DELETE FROM pagamentos WHERE chave=?", (chave,))
+                    cur = self.con.execute(
+                        "INSERT INTO pagamentos(arquivo_id,chave,adquirente,estabelecimento,cnpj,"
+                        "data_vencimento,data_pagamento,valor,bandeira,produto,banco,agencia,conta,"
+                        "id_pagamento,status,origem) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (arq, chave, r.adquirente, r.estabelecimento, r.cnpj, r.data_vencimento.isoformat(),
+                         r.data_pagamento.isoformat() if r.data_pagamento else None, _cent(r.valor),
+                         r.bandeira, r.produto, r.banco, r.agencia, r.conta, r.id_pagamento, r.status,
+                         r.origem))
                 else:
                     base = "|".join(str(x) for x in (r.banco, r.conta, r.fitid, r.data, r.valor))
                     vistos[base] += 1
                     chave = hashlib.sha1(f"{base}#{vistos[base]}".encode()).hexdigest()
                     cur = self.con.execute(
                         "INSERT OR IGNORE INTO creditos(arquivo_id,chave,banco,conta,data,valor,"
-                        "descricao,fitid,adquirente,origem) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        "descricao,fitid,adquirente,origem,bandeira,produto,tarifa) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (arq, chave, r.banco, r.conta, r.data.isoformat(), _cent(r.valor),
-                         r.descricao, r.fitid, r.adquirente, r.origem))
+                         r.descricao, r.fitid, r.adquirente, r.origem, r.bandeira, r.produto,
+                         _cent(r.tarifa)))
                 novos += cur.rowcount
             self.con.execute("UPDATE arquivos SET novos=? WHERE id=?", (novos, arq))
-            self.auditar(usuario, "importar", nome, "", f"{tipo}: {len(registros)} lidos, {novos} novos")
+            if auditar:
+                self.auditar(usuario, "importar", nome, "", f"{tipo}: {len(registros)} lidos, {novos} novos")
         return len(registros), novos
 
     def arquivos(self):
@@ -131,22 +182,31 @@ class Banco:
             "SELECT id,nome,tipo,sha256,importado_em,usuario,linhas,novos FROM arquivos ORDER BY id DESC"
         ).fetchall()
 
-    def carregar(self) -> tuple[list[Venda], list[CreditoBancario]]:
+    def carregar(self) -> tuple[list[Venda], list[CreditoBancario], list[PagamentoAdquirente]]:
         vendas = [Venda(
             adquirente=r["adquirente"], estabelecimento=r["estabelecimento"],
             data_venda=date.fromisoformat(r["data_venda"]), bandeira=r["bandeira"],
             produto=r["produto"], parcelas=r["parcelas"], parcela=r["parcela"],
-            bruto=_dec(r["bruto"]), taxa_cobrada=_dec(r["taxa"]), liquido=_dec(r["liquido"]),
+            bruto=_demicro(r["bruto"]), taxa_cobrada=_demicro(r["taxa"]), liquido=_demicro(r["liquido"]),
             data_prevista=date.fromisoformat(r["data_prevista"]) if r["data_prevista"] else None,
             nsu=r["nsu"], autorizacao=r["autorizacao"], id_transacao=r["id_transacao"],
-            cartao=r["cartao"], origem=r["origem"])
+            cartao=r["cartao"], origem=r["origem"], fonte=r["fonte"] or "venda")
             for r in self.con.execute("SELECT * FROM vendas ORDER BY data_venda, id")]
         creditos = [CreditoBancario(
             banco=r["banco"], conta=r["conta"], data=date.fromisoformat(r["data"]),
             valor=_dec(r["valor"]), descricao=r["descricao"], fitid=r["fitid"],
-            adquirente=r["adquirente"], origem=r["origem"])
+            adquirente=r["adquirente"], origem=r["origem"], bandeira=r["bandeira"] or "",
+            produto=r["produto"] or "", tarifa=_dec(r["tarifa"] or 0))
             for r in self.con.execute("SELECT * FROM creditos ORDER BY data, id")]
-        return vendas, creditos
+        pagamentos = [PagamentoAdquirente(
+            adquirente=r["adquirente"], estabelecimento=r["estabelecimento"], cnpj=r["cnpj"],
+            data_vencimento=date.fromisoformat(r["data_vencimento"]),
+            data_pagamento=date.fromisoformat(r["data_pagamento"]) if r["data_pagamento"] else None,
+            valor=_dec(r["valor"]), bandeira=r["bandeira"], produto=r["produto"], banco=r["banco"],
+            agencia=r["agencia"], conta=r["conta"], id_pagamento=r["id_pagamento"], status=r["status"],
+            origem=r["origem"])
+            for r in self.con.execute("SELECT * FROM pagamentos ORDER BY data_vencimento, id")]
+        return vendas, creditos, pagamentos
 
     # ---------------- exceções ----------------
     def sincronizar_excecoes(self, ocorrencias) -> dict:
@@ -236,6 +296,65 @@ class Banco:
         return {"pendentes": pend[0], "valor_pendente": _dec(pend[1]), "mais_antiga": pend[2],
                 "criada_mais_antiga": pend[3], "recuperado": _dec(rec),
                 "por_tipo": {r["tipo"]: (r["n"], _dec(r["v"])) for r in por_tipo}}
+
+    # ---------------- taxas contratadas ----------------
+    def taxas(self, adquirente: str = "", vigentes_em: date | None = None):
+        from .config import Taxa
+        sql, args = "SELECT * FROM taxas WHERE 1=1", []
+        if adquirente:
+            sql += " AND adquirente=?"; args.append(adquirente)
+        out = []
+        for r in self.con.execute(sql + " ORDER BY adquirente, produto, bandeira, parcelas_min, vigente_de", args):
+            t = Taxa(adquirente=r["adquirente"], produto=r["produto"], bandeira=r["bandeira"], cnpj=r["cnpj"],
+                     parcelas_min=r["parcelas_min"], parcelas_max=r["parcelas_max"], taxa=Decimal(r["taxa"]),
+                     tarifa=Decimal(r["tarifa"]), prazo=r["prazo"], prazo_tipo=r["prazo_tipo"],
+                     vigente_de=date.fromisoformat(r["vigente_de"]) if r["vigente_de"] else None,
+                     vigente_ate=date.fromisoformat(r["vigente_ate"]) if r["vigente_ate"] else None)
+            t.id = r["id"]
+            if vigentes_em and not ((t.vigente_de is None or t.vigente_de <= vigentes_em)
+                                    and (t.vigente_ate is None or vigentes_em <= t.vigente_ate)):
+                continue
+            out.append(t)
+        return out
+
+    def tem_taxas(self) -> bool:
+        return self.con.execute("SELECT 1 FROM taxas LIMIT 1").fetchone() is not None
+
+    def gravar_taxas(self, adquirente: str, novas: list, vigente_de: date | None, usuario: str = "",
+                     cnpj: str = "*"):
+        """Grava a tabela de taxas de uma adquirente. Com data de vigência, as regras antigas são
+        encerradas no dia anterior (o histórico continua valendo para vendas antigas); sem data,
+        a tabela é substituída."""
+        from datetime import timedelta
+        agora = _agora()
+        with self.con:
+            antes = self.con.execute("SELECT COUNT(*) FROM taxas WHERE adquirente=? AND cnpj=? AND vigente_ate IS NULL",
+                                     (adquirente, cnpj)).fetchone()[0]
+            if vigente_de:
+                self.con.execute("DELETE FROM taxas WHERE adquirente=? AND cnpj=? AND vigente_de>=?",
+                                 (adquirente, cnpj, vigente_de.isoformat()))
+                self.con.execute("UPDATE taxas SET vigente_ate=? WHERE adquirente=? AND cnpj=? AND vigente_ate IS NULL",
+                                 ((vigente_de - timedelta(days=1)).isoformat(), adquirente, cnpj))
+            else:
+                self.con.execute("DELETE FROM taxas WHERE adquirente=? AND cnpj=?", (adquirente, cnpj))
+            for t in novas:
+                self.con.execute(
+                    "INSERT INTO taxas(adquirente,produto,bandeira,cnpj,parcelas_min,parcelas_max,taxa,tarifa,prazo,"
+                    "prazo_tipo,vigente_de,vigente_ate,criada_em,usuario) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (adquirente, t.produto, t.bandeira, cnpj, t.parcelas_min, t.parcelas_max, str(t.taxa),
+                     str(t.tarifa), t.prazo, t.prazo_tipo, vigente_de.isoformat() if vigente_de else
+                     (t.vigente_de.isoformat() if t.vigente_de else None),
+                     t.vigente_ate.isoformat() if t.vigente_ate else None, agora, usuario))
+            self.auditar(usuario, "taxas", adquirente, f"{antes} regras",
+                         f"{len(novas)} regras" + (f" a partir de {vigente_de:%d/%m/%Y}" if vigente_de else ""))
+
+    def importar_taxas(self, taxas, usuario: str = "sistema"):
+        """Primeira carga a partir do arquivo de cadastro."""
+        por_adq: dict[tuple, list] = {}
+        for t in taxas:
+            por_adq.setdefault((t.adquirente, t.cnpj), []).append(t)
+        for (adq, cnpj), lista in por_adq.items():
+            self.gravar_taxas(adq, lista, None, usuario, cnpj)
 
     # ---------------- auditoria ----------------
     def auditar(self, usuario, acao, alvo, antes, depois):

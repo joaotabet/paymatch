@@ -3,7 +3,7 @@ name = "paymatch"
 version = "0.1.0"
 description = "Conciliação de vendas de cartão (Stone, Cielo) com extratos bancários (OFX)"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["pypdf>=4"]  # leitura de extrato em PDF
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
@@ -20,3 +20,6 @@ include = ["paymatch*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+paymatch = ["logo.png"]

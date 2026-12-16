@@ -16,17 +16,20 @@ ALIASES = {
     "bandeira": ["bandeira"],
     "produto": ["produto", "tipo", "forma de pagamento", "tipo de transacao"],
     "id_transacao": ["stone id", "stoneid", "id da transacao"],
-    "parcelas": ["qtd de parcelas", "quantidade de parcelas", "parcelas", "total de parcelas"],
+    "parcelas": ["n de parcelas", "qtd de parcelas", "quantidade de parcelas", "parcelas", "total de parcelas"],
     "parcela": ["n parcela", "no parcela", "numero da parcela", "parcela"],
     "bruto": ["valor bruto", "valor da venda", "valor bruto da parcela"],
     "liquido": ["valor liquido", "valor liquido da parcela"],
     "taxa": ["desconto de mdr", "desconto mdr", "valor do desconto", "taxas", "mdr"],
+    "taxa_antecipacao": ["desconto de antecipacao"],
+    "taxa_outros": ["desconto unificado"],
+    "cnpj": ["documento", "cnpj"],
     "data_prevista": ["data de vencimento", "data prevista de pagamento", "previsao de pagamento",
                       "data de pagamento", "data prevista"],
-    "cartao": ["n cartao", "numero do cartao", "cartao"],
+    "cartao": ["n do cartao", "n cartao", "numero do cartao", "cartao"],
     "autorizacao": ["codigo de autorizacao", "autorizacao"],
     "nsu": ["nsu"],
-    "status": ["status", "situacao", "tipo de lancamento"],
+    "status": ["ultimo status", "status", "situacao", "tipo de lancamento"],
 }
 
 

@@ -128,10 +128,14 @@ def normalizar_produto(texto: str, parcelas: int = 1) -> str:
         return "pix"
     if "deb" in t:
         return "debito"
-    if "voucher" in t or "pre pago" in t or "prepago" in t or "alimentacao" in t or "refeicao" in t:
+    if "voucher" in t or "alimentacao" in t or "refeicao" in t or "beneficio" in t:
         return "voucher"
+    if "cred" in t and ("pre pago" in t or "prepago" in t):
+        return "credito_prepago"  # a Stone paga em ~D+2, não em D+30
     if "cred" in t or "parcel" in t or "vista" in t:
         return "credito"
+    if "pre pago" in t or "prepago" in t:
+        return "debito"
     return "outro"
 
 
@@ -144,6 +148,7 @@ def normalizar_bandeira(texto: str) -> str:
         "amex": ["amex", "american"],
         "hipercard": ["hiper"],
         "cabal": ["cabal"],
+        "diners": ["diners"],
         "pix": ["pix"],
     }.items():
         if any(k in t for k in chaves):

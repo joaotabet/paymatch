@@ -1,8 +1,8 @@
 # PayMatch
 
 Conciliação de vendas de cartão com o extrato bancário. Esta primeira versão
-cruza os relatórios de vendas da **Stone** e da **Cielo** com os extratos **OFX
-do Itaú e do Bradesco** e aponta:
+cruza os relatórios de vendas da **Stone** e da **Cielo** com os extratos do
+**Itaú e do Bradesco** (OFX ou o PDF do internet banking) e aponta:
 
 | Ocorrência | O que significa |
 |---|---|
@@ -17,7 +17,7 @@ do Itaú e do Bradesco** e aponta:
 | Líquido incoerente | bruto − taxa ≠ líquido no próprio arquivo |
 | Estabelecimento sem cadastro / Taxa não cadastrada | falta cadastro para auditar |
 
-Não precisa instalar nada além do Python 3.11 ou mais novo.
+Precisa do Python 3.11 ou mais novo. Para ler extrato em PDF: `pip install pypdf`.
 
 ## Uso rápido
 
@@ -75,6 +75,42 @@ Por padrão o servidor só escuta em `127.0.0.1`.
 Valores são `Decimal` no motor e centavos inteiros no banco (SQLite). O número
 do cartão é guardado só com BIN e final (`516230******1234`).
 
+## Etapas com os arquivos da Stone
+
+Com o **comprovante de pagamento** da Stone, cada depósito é tratado como um
+lote identificado (modelo de *payout*):
+
+1. **Vendas → repasses**: a soma do líquido das vendas de cada bandeira e
+   modalidade tem de bater com o repasse programado para a data prevista no
+   contrato. Só comparamos datas em que todas as vendas que compõem o repasse
+   estão nos arquivos importados.
+2. **Repasses → banco**: cada repasse tem de cair, pelo valor exato, na conta
+   informada pela Stone, na data de pagamento.
+3. **Pix da maquininha**: cada venda Pix cai sozinha na conta Stone pelo valor
+   bruto, com a tarifa debitada logo em seguida. O PayMatch casa venda a venda e
+   confere a tarifa. Sem o relatório de vendas do período, confere a tarifa de
+   cada Pix contra a taxa contratada.
+
+Com a **agenda de recebimentos** da Stone (relatório "recebimentos", uma linha
+por transação com a data real de pagamento e os cancelamentos descontados), a
+etapa 1 deixa de depender do prazo contratado: cada repasse é a soma exata das
+transações daquela data, e toda venda aprovada que deveria cair no período e não
+está na agenda é apontada.
+
+Arquivos reais validados (out/nov 2026): relatório de vendas e de recebimentos da
+Stone (CSV), comprovante de pagamento (o ".xls" do portal, que é um CSV),
+extrato da conta Stone (PDF) e extratos do Itaú e do Bradesco (PDF).
+
+A **Cielo** funciona do mesmo jeito: o histórico detalhado de vendas e o
+"Recebíveis Detalhado - Lançamentos" do portal (CSV) trazem a data real de
+pagamento de cada venda e os descontos, como o aluguel de máquina. O Bradesco
+informa no "Dcto." o fim do número do estabelecimento Cielo, o que identifica
+créditos com descrição genérica ("VENDA CARTAO DE CREDITO").
+
+Observado nos dados reais: crédito pré-pago é pago em ~D+2 úteis (não D+30);
+cancelamentos e transações com falha são pagos e descontados no repasse
+seguinte. Use `produto = "credito_prepago"` no cadastro de taxas.
+
 ## Layouts suportados
 
 Os importadores procuram o cabeçalho em qualquer linha do arquivo e casam as
@@ -89,6 +125,17 @@ pequenas mudanças de nome de coluna se resolvem acrescentando um apelido.
   parcelas, valor bruto, taxas/tarifas, valor líquido, NSU/DOC, autorização, TID.
 - **OFX** 1.x (SGML) e 2.x (XML) de qualquer banco; Itaú (341) e Bradesco (237)
   são reconhecidos pelo código.
+- **PDF do internet banking PJ** do Itaú ("Lançamentos do período") e do
+  Bradesco ("Extrato Mensal / Por Período"). Validado com extratos reais de
+  novembro/2026. A leitura é conferida contra os saldos impressos no extrato
+  (linha a linha no Bradesco, saldo do dia no Itaú) e contra os totais do
+  período; se algo não fechar, o arquivo é recusado com o motivo em vez de
+  entrar com erro.
+- A origem de cada crédito é reconhecida pela descrição: Stone, Cielo, e também
+  Ticket, Alelo, Pluxee, Valecard e VR (cartões frota e benefício, ainda sem
+  importador de vendas). No Itaú a Stone informa bandeira e produto
+  (`RECEBIMENTO STONE MAST ... DB0587...` = Mastercard débito), e o motor usa
+  isso para casar cada crédito com a parte certa das vendas do dia.
 
 ## Próximos passos
 
@@ -108,3 +155,21 @@ pequenas mudanças de nome de coluna se resolvem acrescentando um apelido.
 pip install pytest
 python -m pytest
 ```
+
+## Versão no navegador (protótipo hospedado)
+
+`navegador/` tem a plataforma rodando 100% no navegador, sem baixar nada de fora: o motor foi
+portado para JavaScript (`navegador/js/`: `nucleo.js` = util/calendário/config/motor,
+`leitores.js` = importadores, `plataforma.js` = dados e telas). O pacote Python continua sendo a
+referência: com os arquivos reais de out/nov/2026 o JS dá exatamente o mesmo resultado (resumo,
+179 recebimentos, ocorrências e exceções). Dinheiro em inteiros (milionésimos de real, BigInt
+para arredondar meio-par como o `Decimal`). PDFs são lidos com pdf.js 3.11.174
+(`navegador/vendor/`, licença Apache 2.0), carregado só quando aparece um PDF.
+
+Os arquivos enviados ficam guardados como anexos (original + registros lidos) e o que é feito na
+tela (taxas, empresas, status das exceções, auditoria) fica num banco de documentos.
+
+    python navegador/build.py      # gera navegador/dist/ (index.html, js do motor, pdf.js)
+
+Os módulos JS também rodam no Node (`require("./navegador/js/plataforma.js")`), o que permite
+comparar com o Python.

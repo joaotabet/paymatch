@@ -25,22 +25,42 @@ from urllib.parse import parse_qs, quote, urlparse
 from . import motor
 from .config import carregar_config
 from .db import STATUS_EXCECAO, Banco
-from .relatorio import CLASSE, CSS, ORDEM_GRAVIDADE, _fmt_cnpj, gerar_html
-from .servico import importar, reconciliar
+from .relatorio import CLASSE, CSS, FONTES, LOGO_IMG, ORDEM_GRAVIDADE, _fmt_cnpj, gerar_html, secao_taxas_html
+from .servico import importar, reconciliar, taxas_vigentes
 from .util import brl, dinheiro
 
 e = html.escape
 
 CSS_APP = CSS + """
-nav{background:#0f2a49;padding:0 32px;display:flex;gap:4px}nav a{color:#cfd9e6;text-decoration:none;
-padding:10px 14px;font-size:14px}nav a.on,nav a:hover{color:#fff;background:#ffffff1a}
+nav{background:var(--azul);padding:0 32px;display:flex;gap:2px;flex-wrap:wrap}
+nav a{color:#c9d6ea;text-decoration:none;padding:11px 14px;font-size:14px;font-weight:600;
+border-bottom:3px solid transparent}nav a.on{color:#fff;border-bottom-color:var(--verde)}nav a:hover{color:#fff}
 form.inline{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-input,select,button{font:inherit;font-size:13px;padding:5px 8px;border:1px solid #c9ced8;border-radius:6px}
-button{background:#14365d;color:#fff;border-color:#14365d;cursor:pointer}button.sec{background:#fff;color:#14365d}
-.box{background:#fff;border-radius:8px;padding:16px;box-shadow:0 1px 2px #0001;margin-bottom:16px}
-.msg{padding:10px 14px;border-radius:6px;margin-bottom:12px;background:#e7eefb}
-.msg.erro{background:#fde4e1}.filtros{margin-bottom:12px}
+input,select,button{font:inherit;font-size:13px;padding:6px 9px;border:1px solid #c5cedb;border-radius:6px}
+button{background:var(--verde-esc);color:#fff;border-color:var(--verde-esc);cursor:pointer;font-weight:600}
+button:hover{background:#236500}button.sec{background:#fff;color:var(--azul);border-color:#c5cedb}
+.box{background:#fff;border-radius:10px;padding:16px;box-shadow:0 1px 3px #02224914;margin-bottom:16px;
+border:1px solid var(--linha)}
+.msg{padding:10px 14px;border-radius:8px;margin-bottom:12px;background:#e4f5d9;border-left:4px solid var(--verde)}
+table.form input{width:100%;min-width:110px}
+.msg.erro{background:#fde4e1;border-left-color:#b42318}.filtros{margin-bottom:12px}
+@media(max-width:600px){nav{padding:0 8px}}
 """
+
+
+ADQUIRENTES = [("stone", "Stone"), ("cielo", "Cielo"), ("rede", "Rede"), ("getnet", "Getnet"),
+               ("fitcard", "Fitcard")]
+BANDEIRAS = [("visa", "Visa"), ("mastercard", "Mastercard"), ("elo", "Elo"), ("amex", "Amex"),
+             ("hipercard", "Hipercard"), ("diners", "Diners"), ("outras", "Outras"), ("pix", "Pix")]
+# chave, rótulo, produto, faixa de parcelas, prazo padrão, tipo de prazo padrão
+LINHAS = [
+    ("deb", "Débito", "debito", (1, 1), 1, "uteis"),
+    ("cav", "Crédito à vista", "credito", (1, 1), 30, "corridos"),
+    ("c25", "Crédito 2 a 5x", "credito", (2, 5), 30, "corridos"),
+    ("c612", "Crédito 6 a 12x", "credito", (6, 12), 30, "corridos"),
+    ("cpp", "Crédito pré-pago", "credito_prepago", (1, 1), 2, "uteis"),
+    ("pix", "Pix", "pix", (1, 1), 0, "uteis"),
+]
 
 
 def _tipo_ordem(t):
@@ -59,19 +79,20 @@ class App:
 
     def atualizar(self):
         with self.trava:
-            self.cfg = carregar_config(self.caminho_config)
+            self.cfg = taxas_vigentes(self.banco, carregar_config(self.caminho_config))
             self.res, self.ultima_sync = reconciliar(self.banco, self.cfg)
 
     # ---------------- páginas ----------------
     def pagina(self, titulo: str, corpo: str, ativo: str) -> str:
         links = [("/", "Painel"), ("/excecoes", "Exceções"), ("/recebimentos", "Recebimentos"),
-                 ("/arquivos", "Arquivos"), ("/taxas", "Taxas"), ("/auditoria", "Auditoria"),
+                 ("/arquivos", "Arquivos"), ("/taxas", "Taxas"), ("/cadastro", "Empresas"), ("/auditoria", "Auditoria"),
                  ("/relatorio", "Relatório")]
         nav = "".join(f"<a href='{u}' class='{'on' if u == ativo else ''}'>{t}</a>" for u, t in links)
         return (f"<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'>"
                 f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                f"<title>{e(titulo)} · PayMatch</title><style>{CSS_APP}</style></head><body>"
-                f"<header><h1>PayMatch</h1><p>Conciliação de cartões × extrato bancário</p></header>"
+                f"<title>{e(titulo)} · PayMatch</title>{FONTES}<style>{CSS_APP}</style></head><body>"
+                f"<header>{LOGO_IMG}<div class='t'><h1>{e(titulo)}</h1><p>Conciliação de cartões × "
+                f"extrato bancário</p></div></header>"
                 f"<nav>{nav}</nav><main>{corpo}</main></body></html>")
 
     def painel(self, msg: str = "") -> str:
@@ -95,12 +116,16 @@ class App:
             ("Taxas cobradas", brl(s["taxas"]), ""),
             ("A receber (futuro)", brl(s["a_receber"]), ""),
         ]
-        out = [msg, "<div class='cards'>"]
+        faltam = [n for a, n in ADQUIRENTES if a in {v.adquirente for v in r.vendas} and not self.banco.taxas(a)]
+        aviso = (f"<div class='msg erro'>Cadastre as taxas contratadas de {e(', '.join(faltam))} para o PayMatch "
+                 f"conferir se a cobrança está certa. <a href='/taxas?adquirente="
+                 f"{dict((n, a) for a, n in ADQUIRENTES)[faltam[0]]}'>Cadastrar taxas</a></div>") if faltam else ""
+        out = [msg, aviso, "<div class='cards'>"]
         for rot, val, cls in cards:
             out.append(f"<div class='card {cls}'><div class='r'>{e(rot)}</div><div class='v'>{e(val)}</div></div>")
         out.append("</div>")
         out.append("<div class='box'><b>Importar arquivos</b><p class='muted'>Relatórios de vendas da Stone "
-                   "e da Cielo (CSV) e extratos OFX do Itaú e do Bradesco. Pode mandar vários de uma vez; "
+                   "e da Cielo (CSV), comprovantes de pagamento da Stone, extrato da conta Stone (PDF) e extratos do Itaú e do Bradesco (OFX ou PDF). Pode mandar vários de uma vez; "
                    "arquivos repetidos são ignorados.</p><form class='inline' method='post' "
                    "action='/importar' enctype='multipart/form-data'><input type='file' name='arquivos' "
                    "multiple required><button>Importar e conciliar</button></form></div>")
@@ -112,6 +137,7 @@ class App:
         if not p["por_tipo"]:
             out.append("<tr><td colspan='3'>Nenhuma exceção pendente.</td></tr>")
         out.append("</table>")
+        out.append(secao_taxas_html(r))
         out.append(self._por_empresa())
         return self.pagina("Painel", "".join(out), "/")
 
@@ -172,6 +198,10 @@ class App:
                "<th>Depositado</th><th>Diferença</th><th>Crédito</th><th>Status</th></tr>"]
         for x in sorted(self.res.recebimentos, key=lambda x: x.data_prevista, reverse=True):
             cred = "<br>".join(f"{e(c.banco)} {e(c.conta)} {c.data:%d/%m} {brl(c.valor)}" for c in x.creditos)
+            if x.pagamento is not None:
+                p = x.pagamento
+                cred = (f"repasse {e(p.produto)} {e(p.bandeira)} <span class='muted'>{e(p.id_pagamento)}</span>"
+                        + (f"<br>{cred}" if cred else ""))
             out.append(f"<tr><td>{x.data_prevista:%d/%m/%Y}</td><td>{e(self.res.nomes.get(x.cnpj, '—'))}</td>"
                        f"<td>{e(x.adquirente)}</td><td class='n'>{x.qtd_vendas}</td><td class='n'>{brl(x.esperado)}</td>"
                        f"<td class='n'>{brl(x.depositado)}</td><td class='n'>{brl(x.diferenca)}</td>"
@@ -190,25 +220,159 @@ class App:
         out.append("</table>")
         return self.pagina("Arquivos", "".join(out), "/arquivos")
 
-    def taxas(self) -> str:
-        out = [f"<p class='muted'>Taxas lidas de <code>{e(self.caminho_config)}</code>. Edite o arquivo e "
-               "recarregue a página.</p><h2>Empresas</h2><table><tr><th>Empresa</th><th>CNPJ</th><th>Stone</th>"
-               "<th>Cielo</th><th>Contas</th></tr>"]
+    def taxas(self, q: dict | None = None, msg: str = "") -> str:
+        q = q or {}
+        adq = q.get("adquirente") or "stone"
+        hoje = date.today()
+        vigentes = [t for t in self.banco.taxas(adq, hoje)]
+        # valor atual de cada célula: regra exata da bandeira, senão a regra "todas"
+        def atual(prod, faixa, band):
+            alvo = "*" if band in ("outras", "pix") else band
+            return next((t for t in vigentes if t.produto == prod and (t.parcelas_min, t.parcelas_max) == faixa
+                         and t.bandeira == alvo), None)
+
+        abas = "".join(f"<a href='/taxas?adquirente={a}' class='tag {'ok' if a == adq else 'pv'}' "
+                       f"style='text-decoration:none;margin-right:6px'>{n}</a>" for a, n in ADQUIRENTES)
+        out = [msg, f"<div class='box'><b>Taxas contratadas</b><p class='muted'>Preencha como está no contrato ou "
+               f"no app da adquirente. Deixe em branco o que você não aceita. O PayMatch confere cada venda contra "
+               f"estas taxas e aponta qualquer cobrança acima.</p>{abas}</div>"]
+        if not vigentes:
+            out.append(f"<div class='msg erro'>Ainda não há taxas cadastradas para {e(dict(ADQUIRENTES).get(adq, adq))}. "
+                       "Sem elas não dá para saber se a adquirente cobrou certo.</div>")
+        out.append(f"<form method='post' action='/taxas'><input type='hidden' name='adquirente' value='{e(adq)}'>"
+                   "<table><tr><th>Modalidade</th>" + "".join(f"<th>{n}</th>" for _, n in BANDEIRAS) +
+                   "<th>Prazo de pagamento</th></tr>")
+        for chave, rotulo, prod, faixa, prazo_pad, tipo_pad in LINHAS:
+            out.append(f"<tr><td>{rotulo}</td>")
+            prazo, tipo = prazo_pad, tipo_pad
+            geral = atual(prod, faixa, "outras")
+            for band, _ in BANDEIRAS:
+                t = atual(prod, faixa, band)
+                if t is not None:
+                    prazo, tipo = t.prazo, t.prazo_tipo
+                val = f"{t.taxa}".replace(".", ",") if t is not None else ""
+                dica = (f"{geral.taxa}".replace(".", ",") + " (outras)") if geral is not None and band not in ("outras", "pix") else "%"
+                if prod == "pix" and band != "pix":
+                    out.append("<td class='muted'>—</td>")
+                    continue
+                if prod != "pix" and band == "pix":
+                    out.append("<td class='muted'>—</td>")
+                    continue
+                out.append(f"<td><input name='t_{chave}_{band}' value='{e(val)}' size='9' inputmode='decimal' "
+                           f"placeholder='{e(dica)}'></td>")
+            sel = "".join(f"<option value='{v}'{' selected' if v == tipo else ''}>{r}</option>"
+                          for v, r in (("uteis", "dias úteis"), ("corridos", "dias corridos")))
+            out.append(f"<td>D+<input name='p_{chave}' value='{prazo}' size='2'> <select name='pt_{chave}'>{sel}"
+                       f"</select></td></tr>")
+        out.append("</table><p class='muted'>Taxas em %. A coluna Outras vale para toda bandeira sem taxa própria (o valor aparece em cinza nas outras colunas). "
+                   "Prazo do parcelado vale por parcela.</p><div class='box'><label>Vale a partir de "
+                   "<input type='date' name='vigente_de'></label> <span class='muted'>Em branco: vale para todas as "
+                   "vendas. Com data: as taxas anteriores continuam valendo para as vendas antes dela.</span>"
+                   "<br><br><button>Salvar taxas e reconciliar</button></div></form>")
+        historico = [t for t in self.banco.taxas(adq) if t.vigente_ate]
+        if historico:
+            out.append("<h2>Taxas anteriores</h2><table><tr><th>Modalidade</th><th>Bandeira</th><th>Parcelas</th>"
+                       "<th>Taxa</th><th>Vigência</th></tr>")
+            for t in historico:
+                out.append(f"<tr><td>{e(t.produto)}</td><td>{e(t.bandeira)}</td><td>{t.parcelas_min}–{t.parcelas_max}</td>"
+                           f"<td class='n'>{t.taxa}%</td><td>{_d(t.vigente_de) or '…'} a {_d(t.vigente_ate)}</td></tr>")
+            out.append("</table>")
+        out.append("<h2>Empresas</h2><table><tr><th>Empresa</th><th>CNPJ</th><th>Stone</th><th>Cielo</th>"
+                   "<th>Contas</th></tr>")
         for emp in self.cfg.empresas:
             out.append(f"<tr><td>{e(emp.nome)}</td><td>{_fmt_cnpj(emp.cnpj)}</td>"
                        f"<td>{e(', '.join(sorted(emp.estabelecimentos.get('stone', []))))}</td>"
                        f"<td>{e(', '.join(sorted(emp.estabelecimentos.get('cielo', []))))}</td>"
                        f"<td>{e(', '.join(sorted(emp.contas)))}</td></tr>")
-        out.append("</table><h2>Taxas contratadas</h2><table><tr><th>Adquirente</th><th>Produto</th><th>Bandeira</th>"
-                   "<th>Empresa</th><th>Parcelas</th><th>Taxa</th><th>Tarifa</th><th>Prazo</th><th>Vigência</th></tr>")
-        for t in self.cfg.taxas:
-            vig = f"{_d(t.vigente_de) or '…'} a {_d(t.vigente_ate) or '…'}"
-            out.append(f"<tr><td>{e(t.adquirente)}</td><td>{e(t.produto)}</td><td>{e(t.bandeira)}</td>"
-                       f"<td>{e(self.res.nomes.get(t.cnpj, 'todas'))}</td><td>{t.parcelas_min}–{t.parcelas_max}</td>"
-                       f"<td class='n'>{t.taxa}%</td><td class='n'>{brl(t.tarifa)}</td>"
-                       f"<td>D+{t.prazo} {e(t.prazo_tipo)}</td><td>{vig}</td></tr>")
-        out.append("</table>")
+        out.append(f"</table><p class='muted'>Para incluir ou mudar empresas e contas, use a aba <a href='/cadastro'>Empresas</a>.</p>")
         return self.pagina("Taxas", "".join(out), "/taxas")
+
+    def salvar_taxas(self, form: dict, usuario: str) -> str:
+        from .config import Taxa
+        adq = form.get("adquirente", "")
+        if adq not in dict(ADQUIRENTES):
+            raise ValueError("adquirente inválida")
+        novas, erros = [], []
+        for chave, rotulo, prod, faixa, _, _ in LINHAS:
+            try:
+                prazo = int(form.get(f"p_{chave}", "0") or 0)
+            except ValueError:
+                erros.append(f"prazo de {rotulo}")
+                continue
+            tipo = form.get(f"pt_{chave}", "uteis")
+            valores = {}
+            for band, _ in BANDEIRAS:
+                bruto = form.get(f"t_{chave}_{band}", "").strip().replace("%", "")
+                if not bruto:
+                    continue
+                try:
+                    taxa = dinheiro(bruto)
+                except (ValueError, InvalidOperation):
+                    erros.append(f"{rotulo} {band}: {bruto}")
+                    continue
+                if not (0 <= taxa < 30):
+                    erros.append(f"{rotulo} {band}: {bruto}%")
+                    continue
+                valores[band] = taxa
+            for band, taxa in valores.items():
+                novas.append(Taxa(adquirente=adq, produto=prod, bandeira="*" if band in ("outras", "pix") else band,
+                                  parcelas_min=faixa[0], parcelas_max=faixa[1], taxa=taxa, prazo=prazo,
+                                  prazo_tipo=tipo if tipo in ("uteis", "corridos") else "uteis"))
+        if erros:
+            return self.taxas({"adquirente": adq}, "<div class='msg erro'>Não salvei. Confira: "
+                              + e("; ".join(erros)) + "</div>")
+        vig = date.fromisoformat(form["vigente_de"]) if form.get("vigente_de") else None
+        self.banco.gravar_taxas(adq, novas, vig, usuario)
+        self.atualizar()
+        return self.taxas({"adquirente": adq}, f"<div class='msg'>{len(novas)} taxas salvas. Conciliação refeita.</div>")
+
+    def cadastro(self, msg: str = "") -> str:
+        linhas = list(self.cfg.empresas) + [None, None]
+        out = [msg, "<div class='box'><p class='muted'>Cada empresa (CNPJ) com seus códigos nas adquirentes "
+               "(Stonecode, número do estabelecimento na Cielo, Fitcard) e as contas bancárias onde caem os "
+               "pagamentos, no formato agência/conta. Separe vários códigos ou contas por vírgula. Para tirar uma "
+               "empresa, apague o CNPJ.</p><form method='post' action='/cadastro'><div style='overflow-x:auto'><table class='form'><tr><th>Nome</th>"
+               "<th>CNPJ</th><th>Stone</th><th>Cielo</th><th>Fitcard</th><th>Contas bancárias</th></tr>"]
+        for i, emp in enumerate(linhas):
+            def v(x):
+                return e(x) if x else ""
+            est = emp.estabelecimentos if emp else {}
+            out.append(
+                f"<tr><td><input name='nome_{i}' value='{v(emp.nome if emp else '')}' size='22'></td>"
+                f"<td><input name='cnpj_{i}' value='{v(_fmt_cnpj(emp.cnpj) if emp else '')}' size='18'></td>"
+                + "".join(f"<td><input name='{a}_{i}' value='{v(', '.join(sorted(est.get(a, ()))))}' size='14'></td>"
+                          for a in ("stone", "cielo", "fitcard"))
+                + f"<td><input name='contas_{i}' value='{v(', '.join(sorted(emp.contas)) if emp else '')}' size='30'>"
+                f"</td></tr>")
+        out.append(f"</table></div><input type='hidden' name='n' value='{len(linhas)}'><p><button>Salvar empresas"
+                   "</button></p></form></div>")
+        return self.pagina("Empresas", "".join(out), "/cadastro")
+
+    def salvar_cadastro(self, form: dict, usuario: str) -> str:
+        from .config import Empresa, config_para_toml
+        from .util import so_digitos
+        empresas, erros = [], []
+        for i in range(int(form.get("n", "0") or 0)):
+            cnpj = so_digitos(form.get(f"cnpj_{i}", ""))
+            if not cnpj:
+                continue
+            if len(cnpj) != 14:
+                erros.append(f"CNPJ {form.get(f'cnpj_{i}')}")
+                continue
+            def lista(campo):
+                return {x.strip() for x in form.get(f"{campo}_{i}", "").replace(";", ",").split(",") if x.strip()}
+            empresas.append(Empresa(cnpj=cnpj, nome=form.get(f"nome_{i}", "").strip() or cnpj,
+                                    estabelecimentos={a: {so_digitos(c) for c in lista(a) if so_digitos(c)}
+                                                      for a in ("stone", "cielo", "fitcard")},
+                                    contas=lista("contas")))
+        if erros:
+            return self.cadastro("<div class='msg erro'>Não salvei. Confira: " + e("; ".join(erros)) + "</div>")
+        antes = len(self.cfg.empresas)
+        self.cfg.empresas = empresas
+        Path(self.caminho_config).write_text(config_para_toml(self.cfg), encoding="utf-8")
+        self.banco.auditar(usuario, "empresas", "cadastro", f"{antes} empresas", f"{len(empresas)} empresas")
+        self.atualizar()
+        return self.cadastro(f"<div class='msg'>{len(empresas)} empresas salvas. Conciliação refeita.</div>")
 
     def auditoria(self) -> str:
         out = ["<table><tr><th>Quando</th><th>Usuário</th><th>Ação</th><th>Alvo</th><th>Antes</th><th>Depois</th>"
@@ -249,6 +413,67 @@ def _usuarios() -> dict[str, str]:
     return dict(p.split(":", 1) for p in bruto.split(",") if ":" in p)
 
 
+class Resposta:
+    def __init__(self, corpo=b"", tipo="text/html; charset=utf-8", status=200, extra=None, redirecionar=None,
+                 baixar=None):
+        self.corpo = corpo.encode("utf-8") if isinstance(corpo, str) else corpo
+        self.tipo, self.status, self.extra = tipo, status, extra or {}
+        self.redirecionar = redirecionar
+        self.baixar = baixar  # nome do arquivo, quando a resposta é um download
+
+
+def responder(app: App, metodo: str, caminho: str, q: dict, form: dict, arquivos: list, usuario: str,
+              referer: str = "") -> Resposta:
+    """Roteamento sem HTTP: usado pelo servidor local e pela versão que roda no navegador."""
+    if metodo == "GET":
+        rotas = {
+            "/": lambda: app.painel(),
+            "/excecoes": lambda: app.excecoes(q),
+            "/recebimentos": app.recebimentos,
+            "/arquivos": app.arquivos,
+            "/taxas": lambda: app.taxas(q),
+            "/cadastro": app.cadastro,
+            "/auditoria": app.auditoria,
+            "/relatorio": lambda: gerar_html(app.res),
+        }
+        if caminho in rotas:
+            return Resposta(rotas[caminho]())
+        if caminho == "/exportar/excecoes.csv":
+            return Resposta(app.csv_excecoes(q), "text/csv; charset=utf-8", baixar="excecoes.csv",
+                            extra={"Content-Disposition": "attachment; filename=excecoes.csv"})
+        return Resposta("não encontrado", "text/plain; charset=utf-8", 404)
+    if caminho == "/importar":
+        resultados = [importar(app.banco, nome, conteudo, usuario) for nome, conteudo in arquivos]
+        app.atualizar()
+        sync = app.ultima_sync
+        itens = "".join(f"<li><b>{e(r['arquivo'])}</b>: {e(r['mensagem'])}</li>" for r in resultados)
+        erro = any(r["status"] == "erro" for r in resultados)
+        msg = (f"<div class='msg{' erro' if erro else ''}'><ul>{itens}</ul>Reconciliação: "
+               f"{sync.get('novas', 0)} exceções novas, {sync.get('resolvidas_auto', 0)} resolvidas "
+               f"automaticamente.</div>")
+        r = Resposta(app.painel(msg))
+        r.resultados = resultados
+        return r
+    if caminho.startswith("/excecoes/"):
+        rec = None
+        if form.get("recuperado", "").strip():
+            try:
+                rec = dinheiro(form["recuperado"])
+            except (ValueError, InvalidOperation):
+                rec = None
+        app.banco.mudar_status(int(caminho.rsplit("/", 1)[1]), form.get("status", "aberta"),
+                               form.get("nota", "").strip(), usuario, rec)
+        return Resposta(redirecionar=referer or "/excecoes")
+    if caminho == "/taxas":
+        return Resposta(app.salvar_taxas(form, usuario))
+    if caminho == "/cadastro":
+        return Resposta(app.salvar_cadastro(form, usuario))
+    if caminho.startswith("/desfazer/"):
+        app.banco.desfazer(int(caminho.rsplit("/", 1)[1]), usuario)
+        return Resposta(redirecionar="/auditoria")
+    return Resposta("não encontrado", "text/plain; charset=utf-8", 404)
+
+
 def criar_handler(app: App):
     usuarios = _usuarios()
 
@@ -276,42 +501,28 @@ def criar_handler(app: App):
             self.send_header("WWW-Authenticate", 'Basic realm="PayMatch"')
             self.end_headers()
 
-        def _enviar(self, corpo, tipo="text/html; charset=utf-8", status=200, extra=None):
-            dados = corpo.encode("utf-8") if isinstance(corpo, str) else corpo
-            self.send_response(status)
-            self.send_header("Content-Type", tipo)
-            self.send_header("Content-Length", str(len(dados)))
+        def _enviar(self, r: Resposta):
+            if r.redirecionar:
+                self.send_response(303)
+                self.send_header("Location", r.redirecionar)
+                self.end_headers()
+                return
+            self.send_response(r.status)
+            self.send_header("Content-Type", r.tipo)
+            self.send_header("Content-Length", str(len(r.corpo)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            for k, v in (extra or {}).items():
+            for k, v in r.extra.items():
                 self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(dados)
-
-        def _redirecionar(self, para: str):
-            self.send_response(303)
-            self.send_header("Location", para)
-            self.end_headers()
+            self.wfile.write(r.corpo)
 
         def do_GET(self):
-            if self._usuario() is None:
+            usuario = self._usuario()
+            if usuario is None:
                 return self._negar()
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}
-            rotas = {
-                "/": lambda: app.painel(),
-                "/excecoes": lambda: app.excecoes(q),
-                "/recebimentos": app.recebimentos,
-                "/arquivos": app.arquivos,
-                "/taxas": app.taxas,
-                "/auditoria": app.auditoria,
-                "/relatorio": lambda: gerar_html(app.res),
-            }
-            if u.path in rotas:
-                return self._enviar(rotas[u.path]())
-            if u.path == "/exportar/excecoes.csv":
-                return self._enviar(app.csv_excecoes(q), "text/csv; charset=utf-8",
-                                    extra={"Content-Disposition": "attachment; filename=excecoes.csv"})
-            self._enviar("não encontrado", "text/plain; charset=utf-8", 404)
+            self._enviar(responder(app, "GET", u.path, q, {}, [], usuario))
 
         def do_POST(self):
             usuario = self._usuario()
@@ -320,35 +531,16 @@ def criar_handler(app: App):
             u = urlparse(self.path)
             tamanho = int(self.headers.get("Content-Length", 0))
             if tamanho > 200 * 1024 * 1024:
-                return self._enviar("arquivo grande demais", "text/plain; charset=utf-8", 413)
+                return self._enviar(Resposta("arquivo grande demais", "text/plain; charset=utf-8", 413))
             corpo = self.rfile.read(tamanho)
-            if u.path == "/importar":
-                resultados = []
-                for nome, conteudo in _arquivos_multipart(self.headers.get("Content-Type", ""), corpo):
-                    resultados.append(importar(app.banco, nome, conteudo, usuario))
-                app.atualizar()
-                sync = app.ultima_sync
-                itens = "".join(f"<li><b>{e(r['arquivo'])}</b>: {e(r['mensagem'])}</li>" for r in resultados)
-                erro = any(r["status"] == "erro" for r in resultados)
-                msg = (f"<div class='msg{' erro' if erro else ''}'><ul>{itens}</ul>Reconciliação: "
-                       f"{sync.get('novas', 0)} exceções novas, {sync.get('resolvidas_auto', 0)} resolvidas "
-                       f"automaticamente.</div>")
-                return self._enviar(app.painel(msg))
-            form = {k: v[0] for k, v in parse_qs(corpo.decode("utf-8"), keep_blank_values=True).items()}
-            if u.path.startswith("/excecoes/"):
-                rec = None
-                if form.get("recuperado", "").strip():
-                    try:
-                        rec = dinheiro(form["recuperado"])
-                    except (ValueError, InvalidOperation):
-                        rec = None
-                app.banco.mudar_status(int(u.path.rsplit("/", 1)[1]), form.get("status", "aberta"),
-                                       form.get("nota", "").strip(), usuario, rec)
-                return self._redirecionar(self.headers.get("Referer") or "/excecoes")
-            if u.path.startswith("/desfazer/"):
-                app.banco.desfazer(int(u.path.rsplit("/", 1)[1]), usuario)
-                return self._redirecionar("/auditoria")
-            self._enviar("não encontrado", "text/plain; charset=utf-8", 404)
+            tipo = self.headers.get("Content-Type", "")
+            arquivos, form = [], {}
+            if tipo.startswith("multipart/"):
+                arquivos = list(_arquivos_multipart(tipo, corpo))
+            else:
+                form = {k: v[0] for k, v in parse_qs(corpo.decode("utf-8"), keep_blank_values=True).items()}
+            self._enviar(responder(app, "POST", u.path, {}, form, arquivos, usuario,
+                                   self.headers.get("Referer") or ""))
 
     return Handler
 
